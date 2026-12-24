@@ -24,7 +24,16 @@ def click_for(spec: str, line: str = "click 500 500") -> tuple[str, dict]:
 
 @pytest.mark.parametrize(
     "spec",
-    ["ollama:qwen3.5:4b", "ollama:qwen3.5:9b-q4_K_M", "lmstudio:Qwen/Qwen3.5-9B", "vllm:qwen3.5"],
+    [
+        "ollama:qwen3.5:4b",
+        "ollama:qwen3.5:9b-q4_K_M",
+        "lmstudio:Qwen/Qwen3.5-9B",
+        "vllm:qwen3.5",
+        # Qwen3.6 answers on the grid too (checked with the 35B-A3B model).
+        "ollama:qwen3.6:35b-a3b-q4_K_M",
+        "lmstudio:Qwen/Qwen3.6-35B-A3B",
+        "vllm:qwen3.6",
+    ],
 )
 def test_qwen35_points_on_the_grid_and_lands_in_frame_pixels(spec):
     space, args = click_for(spec)
@@ -47,7 +56,7 @@ def test_holo31_points_on_the_grid_and_lands_in_frame_pixels(spec):
 
 @pytest.mark.parametrize(
     "spec",
-    ["ollama:qwen2.5vl:7b", "ollama:qwen3:4b", "ollama:qwen3.50-fake", "ollama:holo1.5:7b", "ollama:holonet"],
+    ["ollama:qwen2.5vl:7b", "ollama:qwen3:4b", "ollama:qwen3.50-fake", "ollama:qwen3.60-fake", "ollama:qwen3.65:7b", "ollama:holo1.5:7b", "ollama:holonet"],
 )
 def test_pixel_models_are_unchanged(spec):
     space, args = click_for(spec)
