@@ -396,6 +396,9 @@ mod linux {
                 };
                 // The window token is kept per --private name (`restore`).
                 let window_for = private.filter(|_| target.is_some());
+                if let (Some(a), Some(_)) = (atspi.as_mut(), window_for) {
+                    a.window_coords = true;
+                }
                 let mut session = portal_dbus::Portal::connect()?.start(window_for, mode == Mode::Drive)?;
                 let frames = frame_source(session.fd.take().ok_or("no PipeWire remote")?, &session.stream)?;
                 let session = std::rc::Rc::new(session);
