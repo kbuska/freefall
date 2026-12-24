@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
+use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input, Launcher};
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -200,6 +200,23 @@ impl ProcessProbe for FakeProbe {
     }
 }
 
+/// Records the apps it was asked to open; fails for a name in `refuse`.
+#[derive(Default)]
+pub struct FakeLauncher {
+    pub opened: Rc<RefCell<Vec<String>>>,
+    pub refuse: Rc<RefCell<Option<String>>>,
+}
+
+impl Launcher for FakeLauncher {
+    fn open(&mut self, name: &str) -> Result<&'static str, String> {
+        if let Some(err) = self.refuse.borrow().clone() {
+            return Err(err);
+        }
+        self.opened.borrow_mut().push(name.to_string());
+        Ok("fake-launcher")
+    }
+}
+
 /// Handles to inspect the fakes after they are boxed into `Backends`.
 pub struct FakeHandles {
     pub grabs: Rc<RefCell<u32>>,
@@ -216,6 +233,8 @@ pub struct FakeHandles {
     pub plans: Rc<RefCell<Vec<CapturePlan>>>,
     pub opens_during_grab: Rc<RefCell<Vec<[f64; 4]>>>,
     pub hidden: Rc<RefCell<Vec<Vec<[f64; 4]>>>>,
+    pub opened: Rc<RefCell<Vec<String>>>,
+    pub open_refused: Rc<RefCell<Option<String>>>,
 }
 
 /// Fake backends. `target` makes the fake capture report frames from that
@@ -234,6 +253,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
     }
     let ax = FakeAccessibility::default();
     let input = FakeInput::default();
+    let launcher = FakeLauncher::default();
     let handles = FakeHandles {
         grabs: capture.grabs.clone(),
         tree: ax.tree.clone(),
@@ -249,6 +269,8 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         plans: capture.plans.clone(),
         opens_during_grab: capture.opens_during_grab.clone(),
         hidden: capture.hidden.clone(),
+        opened: launcher.opened.clone(),
+        open_refused: launcher.refuse.clone(),
     };
     (
         Backends {
@@ -256,6 +278,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
             ax: Box::new(ax),
             input: Box::new(input),
             probe: Box::new(probe),
+            launcher: Box::new(launcher),
         },
         handles,
     )

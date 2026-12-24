@@ -91,10 +91,28 @@ pub trait Input {
     }
 }
 
+/// Starts an installed app by name (`open "Name"`). The session has already
+/// applied the mode and Private-mode rules; this only finds and launches.
+pub trait Launcher {
+    /// Launch the app and return `observed.via`. Never opens files, folders
+    /// or links, and never goes through a shell.
+    fn open(&mut self, name: &str) -> Result<&'static str, String>;
+}
+
+/// For clients that cannot launch apps yet.
+pub struct NoLauncher;
+
+impl Launcher for NoLauncher {
+    fn open(&mut self, _name: &str) -> Result<&'static str, String> {
+        Err("bad_command: this client cannot open apps or folders yet".into())
+    }
+}
+
 /// Every OS seam a client needs, boxed so the session is OS-neutral.
 pub struct Backends {
     pub capture: Box<dyn Capture>,
     pub ax: Box<dyn Accessibility>,
     pub input: Box<dyn Input>,
     pub probe: Box<dyn ProcessProbe>,
+    pub launcher: Box<dyn Launcher>,
 }

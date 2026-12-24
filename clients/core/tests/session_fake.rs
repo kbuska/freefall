@@ -866,12 +866,20 @@ fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
     let (mut c, mut brain, h) = session(Mode::Background, true);
     let r = command(&mut brain, &mut c, open("Notepad", "background"));
     assert_eq!(r[0]["error"], json!("off_target_app"));
+    assert!(h.opened.borrow().is_empty(), "an off-target app is never launched");
+    // The shared app itself goes to the client's launcher, and posts no input.
     let r = command(&mut brain, &mut c, open("fixtureapp.exe", "background"));
-    assert_eq!(
-        r[0]["error"],
-        json!("bad_command: this client cannot open apps or folders yet")
-    );
+    assert_eq!(r[0]["observed"], json!({"via": "fake-launcher", "opened": "fixtureapp.exe"}));
+    assert_eq!(*h.opened.borrow(), vec!["fixtureapp.exe".to_string()]);
+    // A launcher that cannot find the app says why.
+    *h.open_refused.borrow_mut() = Some("open_not_found: no installed app called \"fixtureapp.exe\"".into());
+    let r = command(&mut brain, &mut c, open("fixtureapp.exe", "background"));
+    assert!(r[0]["error"].as_str().unwrap().starts_with("open_not_found"), "{r:?}");
     assert!(h.posted.borrow().is_empty());
+    // Dry-run never launches.
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    command(&mut brain, &mut c, open("Notepad", "dry-run"));
+    assert!(h.opened.borrow().is_empty());
 }
 
 #[test]

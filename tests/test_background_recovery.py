@@ -210,8 +210,13 @@ def test_recoverable_table_and_prompts():
     assert "cmd+space opens Spotlight" in system_prompt(platform="macos")
     app = system_prompt(platform="macos", app_client=True)
     assert "Spotlight (cmd+space)" in app and "cmd+tab switches apps" not in app
-    for platform in ("windows", "linux"):
-        assert system_prompt(platform=platform, app_client=True) == system_prompt(platform=platform)
+    # The Windows client has no launcher yet: its prompt is unchanged.
+    assert system_prompt(platform="windows", app_client=True) == system_prompt(platform="windows")
+    # The Linux client starts apps by name and stops pointing at the app search.
+    linux = system_prompt(platform="linux", app_client=True)
+    assert 'open "Name"' in linux and "to open the app search" not in linux
+    assert 'open "Name"' not in system_prompt(platform="linux")
+    assert system_prompt(platform="linux", app_client=True, guide=True) == system_prompt(platform="linux", guide=True)
     assert system_prompt(platform="macos", app_client=True, guide=True) == system_prompt(platform="macos", guide=True)
 
 
