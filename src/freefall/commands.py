@@ -318,7 +318,9 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
             return bad('point #N takes an optional quoted label: point #N "label"')
         kind = "el_point"
     elif verb in {"press", "click"}:
-        if verb_raw in {"rightclick", "right_click"} or tail:
+        # `click #N left` is a plain click: left is the default button.
+        plain_left = verb == "click" and tail.lower() == "left"
+        if verb_raw in {"rightclick", "right_click"} or (tail and not plain_left):
             return bad("press #N takes no options; use coordinates for right or multiple clicks")
         kind = "el_press"
     elif verb == "focus":

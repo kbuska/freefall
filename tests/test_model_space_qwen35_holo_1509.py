@@ -67,3 +67,14 @@ def test_pixel_models_are_unchanged(spec):
 def test_config_override_still_wins():
     provider = get_provider("ollama:qwen3.5:4b", Config())
     assert coordinate_space(provider, "pixels") == PIXELS
+
+
+def test_click_on_an_element_may_name_the_default_left_button():
+    # Small models write `click #N left`; it is the same plain click as `press #N`.
+    elements = {38: {"n": 38, "role": "button", "title": "One", "x": 10, "y": 10, "w": 20, "h": 20}}
+    for line in ("press #38", "click #38", "click #38 left", "CLICK #38 LEFT"):
+        [cmd] = parse_all(line, width=W, height=H, elements=elements)
+        assert isinstance(cmd, Command) and cmd.verb == "el_press", line
+    for line in ("click #38 right", "click #38 x2", "rightclick #38", "press #38 left"):
+        [cmd] = parse_all(line, width=W, height=H, elements=elements)
+        assert not isinstance(cmd, Command), line

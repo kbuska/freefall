@@ -201,6 +201,8 @@ def test_recoverable_table_and_prompts():
         recoverable("background_focus: focusing would steal the foreground", "background")
         == (RECOVERY_HINTS["background_focus"])
     )
+    assert recoverable("background_elements_only: x", "background") == RECOVERY_HINTS["background_elements_only"]
+    assert recoverable("background_elements_only: x", "drive") is None
     assert recoverable("background_focus: x", "drive") is None  # never in Drive: fail closed
     for mode in ("drive", "guide"):
         assert recoverable("no_target_app", mode) is None

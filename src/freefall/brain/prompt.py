@@ -385,5 +385,10 @@ def build_context(
             "original screen. Assume every confirmed command worked. Do NOT repeat confirmed commands: "
             'continue with the next steps of the task, and write done "summary" once all steps are emitted.'
         )
+    elif confirmed:
+        lines.append(
+            "The commands listed under Confirmed commands already ran: do NOT repeat them. When every step "
+            'of the task is done, write done "summary"; say alone does not end the task.'
+        )
     lines.append(f"Turn {turn} of {max_turns}. Reply with command lines only.")
     return "\n".join(lines)
