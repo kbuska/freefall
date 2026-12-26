@@ -205,6 +205,7 @@ pub struct Client<T: Transport> {
     ids: u64,
     pub session: Option<String>,
     seq: u32,
+    audio_seq: u32,
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
@@ -259,6 +260,7 @@ impl<T: Transport> Client<T> {
             ids: 0,
             session: None,
             seq: 0,
+            audio_seq: 0,
             frames: VecDeque::new(),
             guard,
             tables: VecDeque::new(),
@@ -397,13 +399,20 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
     }
 
-    /// Send a finished push to talk recording (PCM16 mono, [`media::AUDIO_RATE`]).
-    /// The brain transcribes it and starts the task it asks for.
+    /// Send the next part of a push to talk recording (PCM16 mono,
+    /// [`media::AUDIO_RATE`]). The brain does nothing with it that anyone
+    /// could see, apart from live words, before [`Client::end_audio`].
     pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
-        for (seq, chunk) in (1..).zip(pcm.chunks(media::AUDIO_CHUNK_BYTES)) {
+        for chunk in pcm.chunks(media::AUDIO_CHUNK_BYTES) {
+            self.audio_seq += 1;
             self.t
-                .send_binary(media::encode(MediaKind::AudioIn, self.now(), seq, chunk))?;
+                .send_binary(media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, chunk))?;
         }
+        Ok(())
+    }
+
+    /// The recording is complete: the brain starts the task it asks for.
+    pub fn end_audio(&mut self) -> Result<(), String> {
         self.send(ev::INPUT_AUDIO_END, &json!({}))
     }
 
@@ -592,7 +601,7 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::TaskUpdated(_) | BrainEvent::Transcript(_) | BrainEvent::Other(_) => {}
         }
         Ok(())
     }
