@@ -20,8 +20,7 @@ it would take. Turn on **Click and type for me** and it does them.
 The switch is off every time Freefall starts. While it is on:
 
 - Freefall's window hides while it works, and comes back for a question and at
-  the end (after a request spoken with the shortcut, the answer is above your
-  windows instead). **Meta+Shift+Esc stops it** at any time. Without a key for that,
+  the end. **Meta+Shift+Esc stops it** at any time. Without a key for that,
   the switch stays off.
 - Plasma asks once for the screen **and** for control of the mouse and
   keyboard.
@@ -33,11 +32,14 @@ The switch is off every time Freefall starts. While it is on:
 
 ## Pointing and drawing
 
+Freefall's window hides for every request, also with the switch off: it would
+cover what you ask about. It comes back at the end, unless the answer is above
+your windows (after the shortcut, or when something is drawn).
+
 Ask "where is ..." or "how do I ..." and the model can mark the place: boxes,
 circles, arrows, numbered steps, labels and ink, over all windows. Clicks and
-keys go through them. They go away with the answer above your windows, 20
-seconds after an answer in Freefall's window, with your next request, or with
-Meta+Shift+Esc. While Freefall clicks and types, each one fades after 6 seconds.
+keys go through them. They go away with the answer above your windows, with your
+next request, or with Meta+Shift+Esc. While Freefall clicks and types, each one fades after 6 seconds.
 
 The marks are in the pictures the model gets, so it can check them. Freefall
 can't tell where password fields are on a full screen, so a mark can cover one.
@@ -62,9 +64,9 @@ Freefall heard appears in the window as your request; with **Click and type for
 me** on, it acts on it at once.
 
 **The answer** to a request spoken with Meta+Shift+Space appears above your
-windows. It never takes the keyboard, and goes away by itself unless the
-pointer is on it; its buttons open Freefall's window or close it. The answer to
-a typed request is in the window.
+windows, and so does one with drawings. It never takes the keyboard, and goes away by itself unless the
+pointer is on it; its buttons open Freefall's window or close it. Other
+answers to typed requests are in the window.
 
 **You speak** in the settings starts as your system's language. Without a
 language, Whisper guesses one for every recording and is often wrong for a

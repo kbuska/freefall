@@ -166,6 +166,7 @@ private:
     /// Get the key and the engine for the request that begins or is spoken now.
     void getReady();
     void finishTalking();
+    bool looks() const;
     void closeMicrophone();
     void clientState(const QString &state);
     QString speechSpec(bool hasKey) const;
@@ -196,6 +197,7 @@ private:
     QString m_voiceModel;
     QString m_language;
     QString m_talkShortcut;
+    int m_releases = 0; ///< tells a release of the talk key from one that did not last
     int m_requests = 0; ///< tells a request from the one before it
     QString m_request; ///< waiting for the key or the engine
     QByteArray m_recording; ///< the same, for a spoken request
