@@ -32,6 +32,8 @@ add_definitions(-DTRANSLATION_DOMAIN="freefall-kde")
 # Everything but the window: tested without a desktop.
 add_library(freefallkde STATIC
     src/clientrun.cpp
+    src/drawing.cpp
+    src/drawings.cpp
     src/engine.cpp
     src/messages.cpp
     src/modellist.cpp
@@ -40,12 +42,13 @@ add_library(freefallkde STATIC
     src/steps.cpp
 )
 target_include_directories(freefallkde PUBLIC src)
-target_link_libraries(freefallkde PUBLIC Qt6::Core Qt6::Multimedia Qt6::Network KF6::I18n)
+target_link_libraries(freefallkde PUBLIC Qt6::Core Qt6::Gui Qt6::Multimedia Qt6::Network KF6::I18n)
 
-add_executable(freefall-kde src/main.cpp src/app.cpp src/keystore.cpp)
+add_executable(freefall-kde src/main.cpp src/app.cpp src/drawingitem.cpp src/keystore.cpp)
 ecm_add_qml_module(freefall-kde URI ai.freefall.kde GENERATE_PLUGIN_SOURCE)
 ecm_target_qml_sources(freefall-kde SOURCES
     src/qml/AnswerOverlay.qml
+    src/qml/DrawingsOverlay.qml
     src/qml/Main.qml
     src/qml/ConfirmCard.qml
     src/qml/ConsentCard.qml
@@ -75,4 +78,5 @@ if(BUILD_TESTING)
     find_package(Qt6 ${QT_MIN_VERSION} REQUIRED COMPONENTS Test)
     include(ECMAddTests)
     ecm_add_test(tests/kdetest.cpp TEST_NAME kdetest LINK_LIBRARIES freefallkde Qt6::Test)
+    set_tests_properties(kdetest PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 endif()

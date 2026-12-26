@@ -16,6 +16,7 @@ public:
         QString program;
         QString brainUrl;
         QString token;
+        bool draw = true; ///< the app shows drawings on the screen
         bool fakeScreen = false;
         int maxWidth = 0; ///< 0: the client's default
         bool act = false; ///< click and type for real, not only plan
@@ -55,6 +56,8 @@ Q_SIGNALS:
     void errorReported(const QString &message);
     /// What the model says it did, before a run ends well. Not every model does.
     void summarized(const QString &text);
+    /// Something to draw on the screen, or to erase from it (drawing.h).
+    void drawn(const QVariantMap &drawing);
     /// Once per run, last.
     void ended(const QString &outcome, const QString &message);
 

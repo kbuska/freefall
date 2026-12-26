@@ -1,6 +1,7 @@
 #pragma once
 
 #include "clientrun.h"
+#include "drawings.h"
 #include "engine.h"
 #include "keystore.h"
 #include "messages.h"
@@ -52,6 +53,9 @@ class App : public QObject
     /// windows instead of in Freefall's own. Empty: none.
     Q_PROPERTY(QString answer READ answer NOTIFY answerChanged)
     Q_PROPERTY(QString answerTo READ answerTo NOTIFY answerChanged)
+    /// The answer is the model's own words, in Markdown.
+    Q_PROPERTY(bool answerIsMarkdown READ answerIsMarkdown NOTIFY answerChanged)
+    Q_PROPERTY(Drawings *drawings READ drawings CONSTANT)
     Q_PROPERTY(bool answerFailed READ answerFailed NOTIFY answerChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY stateChanged)
     Q_PROPERTY(bool askingConsent READ askingConsent NOTIFY stateChanged)
@@ -99,7 +103,14 @@ public:
     QString signText() const;
     QString answer() const;
     QString answerTo() const;
+    bool answerIsMarkdown() const;
     bool answerFailed() const;
+    Drawings *drawings();
+    /// Off where a window can't be see-through: the drawings' own would hide
+    /// the whole screen.
+    void setCanDraw(bool can);
+    /// The model's words for a label with Markdown.
+    Q_INVOKABLE QString markdown(const QString &text) const;
     bool busy() const;
     bool askingConsent() const;
     bool confirming() const;
@@ -134,6 +145,9 @@ Q_SIGNALS:
     void levelChanged();
     void signChanged();
     void answerChanged();
+    /// The drawings that follow are for this area of the desktop (the monitor
+    /// that Freefall looks at), as `[x, y, w, h]`.
+    void drawingOn(const QVariantList &screen);
     void stateChanged();
     void recipientsChanged();
     /// The request needs a setting first (a key, a model).
@@ -164,7 +178,8 @@ private:
     /// Tell the user how it went: above all windows when they used the
     /// shortcut, or else in the window.
     void report(int kind, const QString &text, const QString &detail = {});
-    void showAnswer(const QString &text, bool failed = false);
+    enum class AnswerKind { Plain, Markdown, Failed };
+    void showAnswer(const QString &text, AnswerKind kind = AnswerKind::Plain);
 
     QString m_client;
     KSharedConfig::Ptr m_config;
@@ -193,7 +208,9 @@ private:
     QString m_summary; ///< what the model says it did
     QString m_answer;
     QString m_answerTo;
-    bool m_answerFailed = false;
+    AnswerKind m_answerKind = AnswerKind::Plain;
+    Drawings m_drawings;
+    bool m_canDraw = true;
     QElapsedTimer m_clock; ///< since the user let go of the key or pressed Ask
     qint64 m_heardMs = 0;
     qint64 m_firstStepMs = 0;
@@ -207,5 +224,6 @@ private:
     QString m_confirmText;
     bool m_confirmTyping = false;
     bool m_planned = false; ///< this request showed a step
+    bool m_drew = false; ///< it drew on the screen
     bool m_answered = false; ///< it showed a step, a failed step or a reply
 };

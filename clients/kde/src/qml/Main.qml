@@ -65,7 +65,9 @@ Kirigami.ApplicationWindow {
             topMargin: Kirigami.Units.largeSpacing
             bottomMargin: Kirigami.Units.largeSpacing
             onCountChanged: Qt.callLater(positionViewAtEnd)
-            delegate: MessageDelegate {}
+            delegate: MessageDelegate {
+                app: root.app
+            }
 
             Kirigami.PlaceholderMessage {
                 anchors.centerIn: parent

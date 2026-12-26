@@ -21,7 +21,8 @@
 //!
 //! Client to app (`event` names the kind, the full list is in
 //! `clients/README.md`): `hello`, `session`, `state`, `heard`, `step`,
-//! `confirm`, `say`, `note`, `error`, `summary`, `ended`. `ended` is always the last line.
+//! `confirm`, `say`, `note`, `error`, `draw`, `summary`,
+//! `ended`. `ended` is always the last line.
 //!
 //! `prepare` may come first, when the user starts to talk: the client asks for
 //! consent and opens the screen, says `ready`, and sends nothing of it before
@@ -297,7 +298,14 @@ fn run(
         mode: Mode::DryRun,
         ..a.clone()
     };
-    let (probe, created) = connect(client_name, &ask_only, fakes::backends(None).0, fakes_scope(), false)?;
+    let (probe, created) = connect(
+        client_name,
+        &ask_only,
+        fakes::backends(None).0,
+        fakes_scope(),
+        false,
+        false,
+    )?;
     let recipients = recipients(a, &created);
     emit(
         out,
@@ -329,7 +337,7 @@ fn run(
         },
         None => fakes_scope(),
     };
-    let (mut c, created) = connect(client_name, a, opened.backends, scope, opened.opener.is_some())?;
+    let (mut c, created) = connect(client_name, a, opened.backends, scope, opened.opener.is_some(), a.draw)?;
     // The same question for the session that gets the frames: answered already
     // unless the brain changed its recipients in between.
     if let Some(gate) = &mut gate
@@ -340,6 +348,17 @@ fn run(
     c.set_user_monitor(user_monitor(inbox.clone(), opened.user_events));
     if let Some(opener) = opened.opener {
         c.set_opener(opener);
+    }
+    if a.draw {
+        let out = out.clone();
+        c.set_drawer(Box::new(move |mut drawing| {
+            if drawing["shape"] == "answer" {
+                emit(&out, json!({"event": "say", "text": drawing["text"]}));
+            } else {
+                drawing["event"] = json!("draw");
+                emit(&out, drawing);
+            }
+        }));
     }
     let request = match request {
         Some(request) => request,
@@ -381,6 +400,7 @@ fn connect(
     backends: Backends,
     scope: CaptureScope,
     can_open: bool,
+    can_draw: bool,
 ) -> Result<(Client<WsTransport>, SessionCreated), String> {
     let mut cfg = ClientConfig::new(client_name);
     cfg.owner_token = owner::from_env(&a.brain);
@@ -390,6 +410,7 @@ fn connect(
     cfg.confirm = ConfirmPolicy::Ask;
     cfg.scope = scope;
     cfg.can_open = can_open;
+    cfg.can_draw = can_draw;
     cfg.hide_password_managers = !a.show_password_managers;
     let mut c = Client::new(cfg, WsTransport::connect(&a.brain, CONNECT)?, backends);
     let created = c.start(CONNECT)?;
@@ -756,7 +777,8 @@ mod tests {
     fn served(replies: Vec<(&'static str, Value)>, controls: &[&str], file: Option<PathBuf>, stay: bool) -> Served {
         let (url, stub) = brain(created(), replies);
         let args: Vec<String> = ["--brain", &url, "--seconds", "5"].map(String::from).to_vec();
-        let a = parse_args(&args).unwrap();
+        let mut a = parse_args(&args).unwrap();
+        a.draw = true;
         let (tx, rx) = channel();
         let keep = stay.then(|| tx.clone());
         if stay {
@@ -919,6 +941,46 @@ mod tests {
         let stopped = served(vec![done()], &[PREPARE], Some(file.clone()), false);
         assert_eq!(stopped.outcome, Outcome::Stopped);
         assert!(stopped.frames.iter().all(|n| *n == 0), "{:?}", stopped.frames);
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn drawings_and_the_written_answer_go_to_the_app() {
+        let file = consent_file("draw");
+        // The first real frame: `seq` 1 of the session that acts.
+        let line = |id: &str, line: &str| json!({"cmd_id": id, "line": line, "frame_seq": 1});
+        let cmds = json!({"mode": "dry-run", "cmds": [
+            line("1", "box 10 20 30 40 \"Save\" @save color=red keep"),
+            line("2", "arrow 1 1 999999 1"),
+            line("3", "box #4"),
+            line("4", "answer \"Press **Save**.\""),
+            line("5", "clear"),
+        ]});
+        let s = served(
+            vec![(ev::COMMANDS, cmds), done()],
+            &[REQUEST, YES],
+            Some(file.clone()),
+            true,
+        );
+        let drawn = s.named("draw");
+        assert_eq!(drawn.len(), 2, "{:?}", s.events);
+        assert_eq!(
+            (&drawn[0]["shape"], &drawn[0]["label"], &drawn[0]["w"]),
+            (&json!("box"), &json!("Save"), &json!(30))
+        );
+        assert_eq!((&drawn[0]["id"], &drawn[0]["keep"]), (&json!("save"), &json!(true)));
+        assert!(
+            drawn[0]["frame"][0].is_u64() && drawn[0]["screen"][2].is_f64(),
+            "{:?}",
+            drawn[0]
+        );
+        assert_eq!(drawn[1]["shape"], "clear");
+        assert_eq!(s.named("say")[0]["text"], "Press **Save**.");
+        assert_eq!(
+            s.named("step").iter().filter(|e| e["ok"] == false).count(),
+            2,
+            "outside, and no table"
+        );
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 

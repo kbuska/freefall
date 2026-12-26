@@ -21,6 +21,8 @@ use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
 use crate::typed::without_typed_text;
+use freefall_lines::commands::{Parsed, parse_line};
+use freefall_lines::draw;
 
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
@@ -43,6 +45,10 @@ pub struct ClientConfig {
     /// The binary sets an [`Opener`] once the session runs: said to the brain
     /// as the capability `open`.
     pub can_open: bool,
+    /// The binary sets a [`Drawer`] once the session runs: said to the brain as
+    /// the capabilities `draw` and `draw.visible` (no desktop here leaves the
+    /// drawings out of the screenshots).
+    pub can_draw: bool,
 }
 
 impl ClientConfig {
@@ -57,6 +63,7 @@ impl ClientConfig {
             owner_token: None,
             hide_password_managers: true,
             can_open: false,
+            can_draw: false,
         }
     }
 }
@@ -98,6 +105,14 @@ pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 /// what the brain reads in `observed` (`open`, `opened_app`), or an error
 /// such as `open_not_found`.
 pub type Opener = Box<dyn FnMut(&str) -> Result<Value, String>>;
+
+/// Shows a drawing or the written answer: `shape` (the verb) and the line's
+/// arguments, with `frame` (the size its pixels count in) and `screen` (the
+/// area that frame shows, in global points).
+pub type Drawer = Box<dyn FnMut(Value)>;
+
+/// Drawings that stay until they are erased, at most (`x-draw`, limits).
+const MAX_KEPT: usize = 8;
 
 /// A key name as the planner reads it: Return or Space, under any alias.
 fn submit_key(key: &str) -> Option<&'static str> {
@@ -209,6 +224,9 @@ pub struct Client<T: Transport> {
     monitor: Option<UserMonitor>,
     /// None: this client opens nothing.
     opener: Option<Opener>,
+    drawer: Option<Drawer>,
+    /// The kept drawings on screen, by their id when they have one.
+    kept: Vec<Option<String>>,
     /// The confirmation the user has not answered yet (`ConfirmPolicy::Ask`).
     asking: Option<ConfirmRequest>,
     /// The user allowed typing for this session although nothing can tell
@@ -253,6 +271,8 @@ impl<T: Transport> Client<T> {
             stopped: false,
             monitor: None,
             opener: None,
+            drawer: None,
+            kept: Vec::new(),
             asking: None,
             typing_allowed: false,
             clicked: None,
@@ -299,6 +319,9 @@ impl<T: Transport> Client<T> {
         }
         if self.cfg.can_open {
             capabilities.push(CAPABILITIES[2].to_string());
+        }
+        if self.cfg.can_draw {
+            capabilities.extend(CAPABILITIES[3..].iter().map(|c| c.to_string()));
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -650,6 +673,11 @@ impl<T: Transport> Client<T> {
         if self.stopped {
             return Err("bad_command: stopped by the user".into());
         }
+        if self.drawer.is_some()
+            && let Some(drawn) = self.draw(c)
+        {
+            return drawn;
+        }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
@@ -803,6 +831,60 @@ impl<T: Transport> Client<T> {
     /// What `open` lines use in Background and Drive mode.
     pub fn set_opener(&mut self, opener: Opener) {
         self.opener = Some(opener);
+    }
+
+    /// What shows drawings and written answers.
+    pub fn set_drawer(&mut self, drawer: Drawer) {
+        self.drawer = Some(drawer);
+    }
+
+    /// A drawing, `point` or `answer`: shown to the user, no input. None for any
+    /// other line.
+    // TODO(draw): nothing reads where a password field is in a full screen
+    // session, so `draw_secure_field` is never the answer here.
+    fn draw(&mut self, c: &WireCommand) -> Option<Result<Value, String>> {
+        let seq = c.frame_seq.or(c.seq);
+        let mapping = self.frames.iter().find(|(s, _)| Some(*s) == seq).map(|(_, m)| *m);
+        let size = |i: usize| mapping.map(|m| i64::from(m.frame[i]));
+        let word = c.line.trim_start().split(|ch: char| !ch.is_ascii_alphabetic()).next()?;
+        let draws = |verb: &str| draw::is_draw_verb(verb) || verb == "point";
+        if !draws(&draw::alias(&word.to_ascii_lowercase())) {
+            return None;
+        }
+        let mut cmd = match parse_line(&c.line, size(0), size(1), 0, None, false)? {
+            Parsed::Command(cmd) if draws(&cmd.verb) => cmd,
+            Parsed::Command(_) => return None,
+            Parsed::Rejected(r) => return Some(Err(format!("bad_command: {}", r.reason))),
+        };
+        let placed = cmd.args.keys().any(|k| matches!(k.as_str(), "x" | "x1" | "pts"));
+        if cmd.verb == "point" && !placed {
+            return None;
+        }
+        let id = cmd.args.get("id").and_then(Value::as_str).map(str::to_string);
+        if id.is_some() {
+            self.kept.retain(|k| *k != id); // drawn again or erased
+        }
+        if cmd.verb == "clear" {
+            self.kept.clear();
+        }
+        if cmd.args.get("keep").is_some_and(|k| *k == json!(true)) {
+            if self.kept.len() >= MAX_KEPT {
+                return Some(Err("draw_limit".into()));
+            }
+            self.kept.push(id);
+        }
+        if placed {
+            let Some(m) = mapping else {
+                return Some(Err("no_frame_mapping".into()));
+            };
+            cmd.args.insert("frame".into(), json!(m.frame));
+            cmd.args.insert("screen".into(), json!(m.region));
+        }
+        cmd.args.insert("shape".into(), json!(cmd.verb));
+        if let Some(show) = &mut self.drawer {
+            show(Value::Object(cmd.args));
+        }
+        Some(Ok(json!({ "via": "overlay" })))
     }
 
     /// Feed everything the user did since the last poll to the session.

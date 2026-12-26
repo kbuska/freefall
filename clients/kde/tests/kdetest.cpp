@@ -1,4 +1,6 @@
 #include "clientrun.h"
+#include "drawing.h"
+#include "drawings.h"
 #include "engine.h"
 #include "messages.h"
 #include "modellist.h"
@@ -8,6 +10,8 @@
 
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QImage>
+#include <QPainter>
 #include <QTest>
 
 using namespace Qt::StringLiterals;
@@ -271,6 +275,65 @@ private Q_SLOTS:
         QCOMPARE(models.last().spec, u"ollama:unsaid"_s);
     }
 
+    void drawingsFitTheScreenTheyAreFor()
+    {
+        const QVariantList frame{1000, 500};
+        const QSizeF size(2000, 1000);
+        const auto draw = [&](QVariantMap event) {
+            event.insert(u"frame"_s, frame);
+            return Drawing::from(event, size, QFont());
+        };
+        const auto box = draw({{u"shape"_s, u"box"_s}, {u"x"_s, 100}, {u"y"_s, 100}, {u"w"_s, 50}, {u"h"_s, 20}, {u"label"_s, u"Save"_s}, {u"color"_s, u"#11223380"_s}});
+        QCOMPARE(box.lines.first().path.boundingRect(), QRectF(200, 200, 100, 40));
+        QCOMPARE(box.lines.first().color, QColor(0x11, 0x22, 0x33, 0x80));
+        QVERIFY(box.tags.first().rect.bottom() < 200);
+        // At the edges, tags stay on the screen.
+        const auto top = draw({{u"shape"_s, u"circle"_s}, {u"x"_s, 995}, {u"y"_s, 5}, {u"r"_s, 5}, {u"label"_s, u"The clock"_s}});
+        QVERIFY(QRectF(QPointF(), size).contains(top.tags.first().rect));
+        QVERIFY(top.tags.first().rect.top() > 20);
+        for (const QString &shape : {u"arrow"_s, u"line"_s, u"step"_s, u"point"_s, u"label"_s, u"card"_s, u"text"_s, u"pen"_s, u"marker"_s, u"stroke"_s, u"ellipse"_s}) {
+            const auto drawing = draw({{u"shape"_s, shape}, {u"x"_s, 10}, {u"y"_s, 10}, {u"w"_s, 9}, {u"h"_s, 9}, {u"x1"_s, 1}, {u"y1"_s, 1}, {u"x2"_s, 90}, {u"y2"_s, 90},
+                                       {u"n"_s, 1}, {u"text"_s, u"Here"_s}, {u"moves"_s, QVariantList{QVariantList{5, 5}, QVariantList{9, 0}}},
+                                       {u"pts"_s, QVariantList{QVariantList{1, 1}, QVariantList{30, 9}, QVariantList{50, 1}}}});
+            QImage image(400, 400, QImage::Format_ARGB32_Premultiplied);
+            image.fill(Qt::transparent);
+            QPainter painter(&image);
+            drawing.paint(&painter, 0.5);
+            painter.end();
+            QVERIFY2(!drawing.bounds().isEmpty() && image != QImage(image.size(), image.format()), qPrintable(shape));
+        }
+        QVERIFY(Drawing::from({{u"shape"_s, u"box"_s}}, size, QFont()).bounds().isEmpty());
+    }
+
+    void drawingsAreReplacedErasedAndForgotten()
+    {
+        Drawings all;
+        const auto box = [](int x, const QString &id = {}, bool keep = false) {
+            return QVariantMap{{u"shape"_s, u"box"_s}, {u"x"_s, x}, {u"y"_s, 0}, {u"w"_s, 10}, {u"h"_s, 10}, {u"id"_s, id}, {u"keep"_s, keep}};
+        };
+        all.apply(box(0, u"a"_s), -1);
+        all.apply(box(50, u"a"_s), -1);
+        QCOMPARE(all.rowCount(), 1);
+        all.apply(box(100), -1);
+        all.apply({{u"shape"_s, u"erase"_s}, {u"x"_s, 90}, {u"y"_s, 0}, {u"w"_s, 40}, {u"h"_s, 40}}, -1);
+        QCOMPARE(all.rowCount(), 1);
+        all.apply({{u"shape"_s, u"erase"_s}, {u"id"_s, u"a"_s}}, -1);
+        QCOMPARE(all.rowCount(), 0);
+        all.apply(box(0, {}, true), 1);
+        for (int i = 0; i < Drawings::most + 3; ++i) {
+            all.apply(box(i), 1);
+        }
+        QCOMPARE(all.rowCount(), Drawings::most);
+        QTRY_COMPARE(all.rowCount(), 1); // the kept one
+        all.expire(0);
+        QTRY_COMPARE(all.rowCount(), 0);
+    }
+
+    void answersLoadNothing()
+    {
+        QCOMPARE(answerMarkdown(u"**Hi**\n![x](http://a/b) <img src=x>"_s), u"**Hi**  \n!\\[x](http://a/b) &lt;img src=x>"_s);
+    }
+
     void messagesKeepTheNewest()
     {
         Messages messages;
@@ -284,5 +347,5 @@ private Q_SLOTS:
     }
 };
 
-QTEST_GUILESS_MAIN(KdeTest)
+QTEST_MAIN(KdeTest)
 #include "kdetest.moc"

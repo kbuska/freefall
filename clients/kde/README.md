@@ -31,6 +31,17 @@ The switch is off every time Freefall starts. While it is on:
 - `open` starts apps from the application launcher, folders and web links.
 - On Wayland, using your own mouse does not interrupt it. Use the stop key.
 
+## Pointing and drawing
+
+Ask "where is ..." or "how do I ..." and the model can mark the place: boxes,
+circles, arrows, numbered steps, labels and ink, over all windows. Clicks and
+keys go through them. They go away with the answer above your windows, 20
+seconds after an answer in Freefall's window, with your next request, or with
+Meta+Shift+Esc. While Freefall clicks and types, each one fades after 6 seconds.
+
+The marks are in the pictures the model gets, so it can check them. Freefall
+can't tell where password fields are on a full screen, so a mark can cover one.
+
 ## Talking
 
 Pick one in the settings under **Voice**:

@@ -7,6 +7,7 @@ import ai.freefall.kde.app
 Item {
     id: row
 
+    required property App app
     required property int kind
     required property string text
     required property string detail
@@ -54,8 +55,9 @@ Item {
             Controls.Label {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                textFormat: Text.PlainText
-                text: row.kind === Messages.FailedStep ? i18nc("a step, and why it failed", "%1: %2", row.text, row.detail) : row.text
+                textFormat: row.kind === Messages.Reply ? Text.MarkdownText : Text.PlainText
+                text: row.kind === Messages.Reply ? row.app.markdown(row.text)
+                    : row.kind === Messages.FailedStep ? i18nc("a step, and why it failed", "%1: %2", row.text, row.detail) : row.text
                 color: row.kind === Messages.Error ? Kirigami.Theme.negativeTextColor
                     : row.kind === Messages.Note ? Kirigami.Theme.disabledTextColor
                     : Kirigami.Theme.textColor

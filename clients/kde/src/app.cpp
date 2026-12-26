@@ -18,6 +18,8 @@ constexpr int tailMs = 200; // the last word is still on its way when the key go
 constexpr int shortestTalkMs = tailMs + 300; // less is a tap, not words
 // Whisper is less sure of a word at the very start of a recording.
 constexpr int leadMs = 300;
+constexpr int drawingMs = 6000; // while Freefall acts: what they show may be gone soon
+constexpr int drawingsAfterMs = 20000; // after a request, without an answer above the windows
 constexpr int hideMs = 400; // for the window to be gone and the one below to have the focus
 const QString anyLanguage = QStringLiteral("auto");
 // Those the brain has a name for (audio/stt.py).
@@ -146,6 +148,14 @@ App::App(const QString &brain, const QString &client, KSharedConfig::Ptr config,
         m_answered = true;
         m_replies.append(text);
         m_messages.add(Messages::Reply, text);
+    });
+    connect(&m_run, &ClientRun::drawn, this, [this](const QVariantMap &drawing) {
+        m_answered = m_answered || drawing.contains(QStringLiteral("frame"));
+        m_drew = m_drew || drawing.contains(QStringLiteral("frame"));
+        if (m_drawings.rowCount() == 0) {
+            Q_EMIT drawingOn(drawing.value(QStringLiteral("screen")).toList());
+        }
+        m_drawings.apply(drawing, m_runActs ? drawingMs : -1);
     });
     connect(&m_run, &ClientRun::summarized, this, [this](const QString &text) {
         m_summary = text;
@@ -337,13 +347,33 @@ QString App::answerTo() const
 
 bool App::answerFailed() const
 {
-    return m_answerFailed;
+    return m_answerKind == AnswerKind::Failed;
 }
 
-void App::showAnswer(const QString &text, bool failed)
+bool App::answerIsMarkdown() const
+{
+    return m_answerKind == AnswerKind::Markdown;
+}
+
+void App::setCanDraw(bool can)
+{
+    m_canDraw = can;
+}
+
+Drawings *App::drawings()
+{
+    return &m_drawings;
+}
+
+QString App::markdown(const QString &text) const
+{
+    return answerMarkdown(text);
+}
+
+void App::showAnswer(const QString &text, AnswerKind kind)
 {
     m_answer = text;
-    m_answerFailed = failed;
+    m_answerKind = kind;
     Q_EMIT answerChanged();
 }
 
@@ -354,7 +384,10 @@ void App::closeAnswer(bool openWindow)
         Q_EMIT answerChanged();
     }
     if (openWindow) {
+        m_drawings.expire(drawingsAfterMs);
         Q_EMIT showRequested();
+    } else {
+        m_drawings.clear(); // they belong to the answer
     }
 }
 
@@ -362,7 +395,7 @@ void App::report(int kind, const QString &text, const QString &detail)
 {
     m_messages.add(Messages::Kind(kind), text, detail);
     if (m_fromShortcut) {
-        showAnswer(text, kind == Messages::Error);
+        showAnswer(text, kind == Messages::Error ? AnswerKind::Failed : AnswerKind::Plain);
     } else {
         Q_EMIT showRequested();
     }
@@ -661,6 +694,7 @@ void App::getReady()
     m_lastError.clear();
     m_planned = false;
     m_answered = false;
+    m_drew = false;
     m_replies.clear();
     m_steps.clear();
     m_summary.clear();
@@ -713,6 +747,7 @@ void App::startRun()
     options.program = m_client;
     options.brainUrl = m_engine.url();
     options.token = m_engine.token();
+    options.draw = m_canDraw;
     options.fakeScreen = m_provider == Demo;
     options.act = m_runActs = acting();
     options.maxWidth = m_provider == Local ? localMaxWidth : 0;
@@ -810,6 +845,8 @@ void App::runEnded(const QString &outcome, const QString &message)
             text = i18n("That's the plan. Nothing was clicked or typed.");
         } else if (m_planned) {
             text = m_summary.isEmpty() || !m_replies.isEmpty() ? i18n("Done.") : m_summary;
+        } else if (m_drew && m_replies.isEmpty()) {
+            text = m_summary.isEmpty() ? i18n("It's marked on your screen.") : m_summary;
         } else if (!m_answered) {
             text = m_summary.isEmpty() ? i18n("The model finished without suggesting any steps.") : m_summary;
             kind = m_summary.isEmpty() ? Messages::Note : Messages::Reply;
@@ -829,6 +866,11 @@ void App::runEnded(const QString &outcome, const QString &message)
     }
     setState(State::Idle);
     const bool acted = std::exchange(m_runActs, false);
+    if (outcome == QLatin1String("stopped")) {
+        m_drawings.clear();
+    } else if (!m_fromShortcut) {
+        m_drawings.expire(drawingsAfterMs);
+    }
     if (!m_fromShortcut) {
         if (acted) {
             Q_EMIT showRequested();
@@ -836,9 +878,9 @@ void App::runEnded(const QString &outcome, const QString &message)
     } else if (kind == Messages::Error || m_replies.isEmpty()) {
         const bool plan = m_planned && !acted && kind == Messages::Note;
         if (!text.isEmpty()) {
-            showAnswer(plan ? m_steps.join(u'\n') + QStringLiteral("\n\n") + text : text, kind == Messages::Error);
+            showAnswer(plan ? m_steps.join(u'\n') + QStringLiteral("\n\n") + text : text, kind == Messages::Error ? AnswerKind::Failed : AnswerKind::Plain);
         }
     } else {
-        showAnswer(m_replies.join(QStringLiteral("\n\n")));
+        showAnswer(m_replies.join(QStringLiteral("\n\n")), AnswerKind::Markdown);
     }
 }

@@ -228,7 +228,8 @@ The client writes:
 | `heard` | `text`: what the brain made of the recording |
 | `step` | `id`, `line` (the command, typed text included: show it, never log it), `ok`, `error` |
 | `confirm` | `id`, `summary` (the command and why it asks), `seconds` until no answer is a no, `typing` (plain text for a field nothing could read, maybe a password field) |
-| `say`, `note` | `text`: a reply for the user, a line of the session log |
+| `say`, `note` | `text`: a reply for the user (Markdown), a line of the session log |
+| `draw` | only with `--draw`: something to show over the screen, never input. `shape` and its arguments as in `x-draw` of the protocol (`box`: `x`, `y`, `w`, `h`, `label`...), in pixels of `frame` (`[w, h]`), which shows the area `screen` (`[x, y, w, h]` in the desktop's points). `erase` and `clear` take drawings away |
 | `error` | `code`, `message` from the brain |
 | `summary` | `text`: what the model says it did, before `ended` with `done`; not every model says it |
 | `ended` | always last: `outcome` (`done`, `stopped`, `declined`, `timed_out`, `failed`), `message` |

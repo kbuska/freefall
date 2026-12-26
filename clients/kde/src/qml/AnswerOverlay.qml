@@ -91,8 +91,8 @@ Window {
                     id: answer
 
                     width: scroll.availableWidth
-                    text: overlay.app.answer
-                    textFormat: Text.PlainText // a model wrote it
+                    text: overlay.app.answerIsMarkdown ? overlay.app.markdown(overlay.app.answer) : overlay.app.answer
+                    textFormat: overlay.app.answerIsMarkdown ? Text.MarkdownText : Text.PlainText
                     wrapMode: Text.Wrap
                     font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.1
                 }

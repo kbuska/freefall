@@ -36,8 +36,8 @@ pub mod ev {
     pub const MEMORY_SET: &str = "memory.set";
     pub const ROUTINES_SET: &str = "routines.set";
     pub const ANSWER_INSERT: &str = "answer.insert";
-    /// TODO(draw): drawing feedback (docs/draw.md); sent only by clients with
-    /// the `draw` capability, which this client does not have yet.
+    /// TODO(draw): drawing feedback, from clients with the `draw` capability:
+    /// the KDE app's drawings cannot be dismissed one by one or moved.
     pub const DRAW_EVENT: &str = "draw.event";
     // brain -> client
     pub const SESSION_CREATED: &str = "session.created";
@@ -99,7 +99,7 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
 /// Capabilities this skeleton implements. `live` and `voice.out` come later.
 /// `open`: this client starts apps, folders and links from an `open` line, so
 /// the brain may tell the model to use it (macOS always does).
-pub const CAPABILITIES: [&str; 3] = ["ax.query", "ax.elements", "open"];
+pub const CAPABILITIES: [&str; 5] = ["ax.query", "ax.elements", "open", "draw", "draw.visible"];
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]

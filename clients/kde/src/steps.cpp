@@ -92,3 +92,10 @@ QString describeStepError(const QString &error)
     }
     return error;
 }
+
+QString answerMarkdown(const QString &text)
+{
+    QString safe = text;
+    safe.replace(QLatin1Char('<'), QLatin1String("&lt;")).replace(QLatin1String("!["), QLatin1String("!\\["));
+    return safe.replace(QLatin1Char('\n'), QLatin1String("  \n"));
+}

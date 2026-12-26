@@ -42,6 +42,8 @@ QStringList ClientRun::arguments(const Options &options)
                      QString::number(runSeconds)};
     if (options.fakeScreen) {
         args << QStringLiteral("--fake");
+    } else if (options.draw) {
+        args << QStringLiteral("--draw"); // on the real screen only
     }
     if (options.maxWidth > 0) {
         args << QStringLiteral("--max-width") << QString::number(options.maxWidth);
@@ -177,6 +179,8 @@ void ClientRun::handle(const QJsonObject &event)
         Q_EMIT note(text("text"));
     } else if (kind == QLatin1String("error")) {
         Q_EMIT errorReported(text("message"));
+    } else if (kind == QLatin1String("draw")) {
+        Q_EMIT drawn(event.toVariantMap());
     } else if (kind == QLatin1String("summary")) {
         Q_EMIT summarized(text("text"));
     } else if (kind == QLatin1String("ended")) {

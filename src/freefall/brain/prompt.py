@@ -144,6 +144,11 @@ _LINUX_OPEN_LINES = """- To open an app, a folder or a web page, write open "Nam
 - Inside an app, prefer keyboard shortcuts: ctrl+l for the browser address bar, ctrl+t for a new tab. alt+tab switches apps."""
 LINUX_OPEN_COMMAND_LINE = 'open "Name" | open "https://example.com"   (open an app, a folder or a web page)\n'
 
+# Linux clients that draw have no Guide mode switch: the same request box takes
+# "where is ..." and "how do I ..." too.
+LINUX_SHOW_ME = """- When the user asks where something is or how to do something, show it instead of doing it: box or arrow the place if it is on screen (step 1, step 2 for several), then answer and done. Never guess a place that is not in the screenshot.
+"""
+
 # Background mode acts inside one app at a time without the user's focus or
 # pointer. Said every turn, because a model's habit is Spotlight first.
 BACKGROUND_HINT = (
@@ -304,6 +309,8 @@ def system_prompt(
         )
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")
+    elif platform == "linux" and not guide:
+        prompt = prompt.replace(DRAW_SECTION, DRAW_SECTION + LINUX_SHOW_ME)
     if space == "norm1000":
         prompt = prompt.replace("coordinates are pixels in the attached screenshot, origin top-left", GRID_NOTE)
         if guide:

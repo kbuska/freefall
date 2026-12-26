@@ -1,4 +1,5 @@
 #include "app.h"
+#include "drawingitem.h"
 
 #include <KAboutData>
 #include <KDBusService>
@@ -9,6 +10,9 @@
 #include <KStatusNotifierItem>
 #include <KWindowSystem>
 #include <LayerShellQt/Window>
+#if __has_include(<KX11Extras>)
+#include <KX11Extras>
+#endif
 
 #include <QAction>
 #include <QApplication>
@@ -63,6 +67,45 @@ void placeAbove(QQuickWindow *sign, const QString &scope, bool clickable)
 }
 }
 
+/// The drawings: over a whole monitor, and clicks and keys go through them.
+void placeDrawings(QQuickWindow *overlay)
+{
+    overlay->setFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::ToolTip | Qt::WindowTransparentForInput | Qt::WindowDoesNotAcceptFocus);
+    if (KWindowSystem::isPlatformWayland()) {
+        using LayerShellQt::Window;
+        auto *layer = Window::get(overlay);
+        layer->setScope(u"freefall-drawings"_s);
+        layer->setLayer(Window::LayerOverlay);
+        layer->setAnchors(Window::Anchors(Window::AnchorTop | Window::AnchorBottom | Window::AnchorLeft | Window::AnchorRight));
+        layer->setExclusiveZone(-1); // over the panels too
+        layer->setKeyboardInteractivity(Window::KeyboardInteractivityNone);
+    }
+}
+
+/// Whether windows can be see-through. Every Wayland desktop does that.
+bool isComposited()
+{
+#if __has_include(<KX11Extras>)
+    return !KWindowSystem::isPlatformX11() || KX11Extras::compositingActive();
+#else
+    return !KWindowSystem::isPlatformX11();
+#endif
+}
+
+/// The monitor at `area` (`[x, y, w, h]`). Qt keeps the place of a monitor in
+/// the desktop, also where it scales the size.
+QScreen *screenAt(const QVariantList &area)
+{
+    const QList<QScreen *> screens = QGuiApplication::screens();
+    const QPoint corner(area.value(0).toInt(), area.value(1).toInt());
+    for (QScreen *screen : screens) {
+        if (screen->geometry().topLeft() == corner) {
+            return screen;
+        }
+    }
+    return QGuiApplication::primaryScreen();
+}
+
 int main(int argc, char **argv)
 {
     KIconTheme::initTheme();
@@ -89,6 +132,8 @@ int main(int argc, char **argv)
 
     App app(path("FREEFALL_BRAIN", FREEFALL_BRAIN), path("FREEFALL_CLIENT", FREEFALL_CLIENT), KSharedConfig::openConfig(u"freefall-kderc"_s));
     qmlRegisterUncreatableType<App>("ai.freefall.kde.app", 1, 0, "App", u"one per process"_s);
+    qmlRegisterType<DrawingItem>("ai.freefall.kde.app", 1, 0, "DrawingItem");
+    qmlRegisterUncreatableType<Drawings>("ai.freefall.kde.app", 1, 0, "Drawings", u"from App"_s);
     qmlRegisterUncreatableType<Messages>("ai.freefall.kde.app", 1, 0, "Messages", u"from App"_s);
 
     QQmlApplicationEngine engine;
@@ -97,12 +142,21 @@ int main(int argc, char **argv)
     engine.loadFromModule("ai.freefall.kde", "Main");
     engine.loadFromModule("ai.freefall.kde", "ListeningSign");
     engine.loadFromModule("ai.freefall.kde", "AnswerOverlay");
-    if (engine.rootObjects().size() != 3) {
+    engine.loadFromModule("ai.freefall.kde", "DrawingsOverlay");
+    if (engine.rootObjects().size() != 4) {
         return 1;
     }
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
     placeAbove(qobject_cast<QQuickWindow *>(engine.rootObjects().at(1)), u"freefall-listening"_s, false);
     placeAbove(qobject_cast<QQuickWindow *>(engine.rootObjects().at(2)), u"freefall-answer"_s, true);
+    auto *drawings = qobject_cast<QQuickWindow *>(engine.rootObjects().at(3));
+    placeDrawings(drawings);
+    app.setCanDraw(isComposited());
+    QObject::connect(&app, &App::drawingOn, drawings, [drawings](const QVariantList &area) {
+        QScreen *screen = screenAt(area);
+        drawings->setScreen(screen);
+        drawings->setGeometry(screen->geometry());
+    });
 
     QAction open(i18n("Open Freefall"));
     open.setObjectName(u"open"_s);

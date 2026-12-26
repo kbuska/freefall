@@ -40,6 +40,8 @@ pub struct Args {
     /// Send password manager windows as they are (`--show-password-managers`);
     /// by default every frame blacks them out.
     pub show_password_managers: bool,
+    /// The desktop app shows drawings on the screen (`applink` only).
+    pub draw: bool,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -53,6 +55,9 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     // (Client::poll_user before every command); drive points and keys
     // refused outside the target in Private mode (keys::require_on_target).
     // All are built and tested with fakes; none has run on Windows yet.
+    if a.draw {
+        return Err("--draw needs a desktop app that shows the drawings".into());
+    }
     if a.mode == Mode::Drive {
         return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
     }
@@ -71,6 +76,7 @@ pub fn parse_app_args(args: &[String]) -> Result<Args, String> {
         seconds: 30,
         yes: false,
         show_password_managers: false,
+        draw: false,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -83,6 +89,7 @@ pub fn parse_app_args(args: &[String]) -> Result<Args, String> {
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
             "--yes" => a.yes = true,
+            "--draw" => a.draw = true,
             "--show-password-managers" => a.show_password_managers = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
