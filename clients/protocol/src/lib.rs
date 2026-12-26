@@ -434,6 +434,10 @@ pub struct TaskUpdated {
     pub task_id: Value,
     pub state: String,
     pub title: String,
+    /// What happened, oldest first; for a finished task the model's summary is
+    /// last. The schema allows one string too, so this never fails to decode.
+    #[serde(default)]
+    pub notes: Value,
 }
 
 /// A decoded brain event. Events this skeleton does not act on stay `Other`.

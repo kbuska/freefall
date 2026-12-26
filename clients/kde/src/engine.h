@@ -18,6 +18,7 @@ public:
         QString keyName; ///< the variable the key goes in; empty: no key
         QString key;
         QString speech = QStringLiteral("off"); ///< what turns recordings into text, e.g. "whisper:small"
+        QString language = QStringLiteral("auto"); ///< what the user speaks, e.g. "en"
         bool operator==(const Choice &) const = default;
     };
 

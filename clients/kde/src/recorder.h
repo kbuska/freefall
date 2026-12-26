@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QElapsedTimer>
 #include <QObject>
 #include <QTimer>
 
@@ -34,6 +35,9 @@ public:
     bool isAwake() const;
     /// It delivered something else than exact silence.
     bool hasSound() const;
+    /// How much of the time since start() is missing from the recording that
+    /// stop() returned: the device was still waking up.
+    qint64 missedMs() const;
     /// How loud it is right now, 0 to 1.
     qreal level() const;
 
@@ -59,6 +63,8 @@ private:
     QByteArray m_pcm;
     QTimer m_limit;
     qreal m_level = 0;
+    QElapsedTimer m_started;
+    qint64 m_missedMs = 0;
     bool m_awake = false;
     bool m_hasSound = false;
 };

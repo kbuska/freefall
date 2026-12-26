@@ -103,6 +103,7 @@ private Q_SLOTS:
         QSignalSpy state(&run, &ClientRun::stateChanged);
         QSignalSpy step(&run, &ClientRun::step);
         QSignalSpy ended(&run, &ClientRun::ended);
+        QSignalSpy summary(&run, &ClientRun::summarized);
         run.start({.program = script(dir,
                                      "read request\n"
                                      "echo '{\"event\":\"hello\",\"version\":1}'\n"
@@ -111,6 +112,7 @@ private Q_SLOTS:
                                      "read answer\n"
                                      "case \"$answer\" in *true*) ;; *) exit 1 ;; esac\n"
                                      "echo '{\"event\":\"step\",\"line\":\"click 1 2\",\"ok\":true,\"error\":null}'\n"
+                                     "echo '{\"event\":\"summary\",\"text\":\"Clicked it.\"}'\n"
                                      "echo '{\"event\":\"ended\",\"outcome\":\"done\",\"message\":\"\"}'\n"),
                    .brainUrl = {},
                    .token = {}},
@@ -120,6 +122,7 @@ private Q_SLOTS:
         run.answerConsent(true);
         QVERIFY(ended.wait(5000));
         QCOMPARE(step.first().first().toString(), u"click 1 2"_s);
+        QCOMPARE(summary.first().first().toString(), u"Clicked it."_s);
         QCOMPARE(ended.first().first().toString(), u"done"_s);
         QVERIFY(!run.isRunning());
         QTest::qWait(200);

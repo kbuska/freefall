@@ -53,6 +53,8 @@ Q_SIGNALS:
     void said(const QString &text);
     void note(const QString &text);
     void errorReported(const QString &message);
+    /// What the model says it did, before a run ends well. Not every model does.
+    void summarized(const QString &text);
     /// Once per run, last.
     void ended(const QString &outcome, const QString &message);
 

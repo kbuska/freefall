@@ -177,6 +177,8 @@ void ClientRun::handle(const QJsonObject &event)
         Q_EMIT note(text("text"));
     } else if (kind == QLatin1String("error")) {
         Q_EMIT errorReported(text("message"));
+    } else if (kind == QLatin1String("summary")) {
+        Q_EMIT summarized(text("text"));
     } else if (kind == QLatin1String("ended")) {
         finish(text("outcome"), text("message"));
     }

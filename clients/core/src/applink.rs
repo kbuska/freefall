@@ -21,7 +21,7 @@
 //!
 //! Client to app (`event` names the kind, the full list is in
 //! `clients/README.md`): `hello`, `session`, `state`, `heard`, `step`,
-//! `confirm`, `say`, `note`, `error`, `ended`. `ended` is always the last line.
+//! `confirm`, `say`, `note`, `error`, `summary`, `ended`. `ended` is always the last line.
 //!
 //! `prepare` may come first, when the user starts to talk: the client asks for
 //! consent and opens the screen, says `ready`, and sends nothing of it before
@@ -623,7 +623,12 @@ fn work(c: &mut Client<WsTransport>, a: &Args, request: &Request, inbox: &Inbox,
             }
         }
         match event {
-            Some(BrainEvent::TaskUpdated(t)) if t.state == "done" => break Outcome::Done,
+            Some(BrainEvent::TaskUpdated(t)) if t.state == "done" => {
+                if let Some(text) = summary(&t.notes) {
+                    emit(out, json!({"event": "summary", "text": text}));
+                }
+                break Outcome::Done;
+            }
             Some(BrainEvent::TaskUpdated(t)) if t.state == "stopped" => {
                 break Outcome::Failed("Freefall stopped the task before it was done".into());
             }
@@ -648,6 +653,14 @@ fn work(c: &mut Client<WsTransport>, a: &Args, request: &Request, inbox: &Inbox,
     };
     told.flush(c, out);
     Ok(outcome)
+}
+
+/// The model's own words for what it did, from a finished task's last note.
+/// The brain's stand-ins for a model that gave none are not for the user.
+fn summary(notes: &Value) -> Option<&str> {
+    let text = notes.as_array()?.last()?.as_str()?.trim();
+    let stand_in = matches!(text, "" | "done" | "asked") || text.starts_with("verified complete by step_done");
+    (!stand_in).then_some(text)
 }
 
 #[cfg(test)]
@@ -906,6 +919,18 @@ mod tests {
         let stopped = served(vec![done()], &[PREPARE], Some(file.clone()), false);
         assert_eq!(stopped.outcome, Outcome::Stopped);
         assert!(stopped.frames.iter().all(|n| *n == 0), "{:?}", stopped.frames);
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn a_finished_task_says_what_the_model_did() {
+        let file = consent_file("summary");
+        let end = json!({"task_id": 1, "state": "done", "title": "t", "notes": ["looked", "Opened the page."]});
+        let s = served(vec![(ev::TASK_UPDATED, end)], &[REQUEST, YES], Some(file.clone()), true);
+        assert_eq!(s.named("summary")[0]["text"], "Opened the page.");
+        assert_eq!(summary(&json!(["verified complete by step_done (p=0.98)"])), None);
+        assert_eq!(summary(&json!(["done"])), None);
+        assert_eq!(summary(&Value::Null), None);
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 

@@ -9,6 +9,11 @@
 #include <algorithm>
 #include <cmath>
 
+namespace
+{
+constexpr int bufferSeconds = 5;
+}
+
 Recorder::Recorder(QObject *parent)
     : QObject(parent)
 {
@@ -39,6 +44,10 @@ QString Recorder::start()
         return i18n("Freefall can't record from %1. Pick another microphone in System Settings > Sound.", device.description());
     }
     m_source = std::make_unique<QAudioSource>(device, format);
+    // Room for what arrives while the window hides and the client starts: a
+    // full buffer throws the user's first words away.
+    m_source->setBufferSize(qsizetype(rate) * qsizetype(sizeof(qint16)) * bufferSeconds);
+    m_started.start();
     m_input = m_source->start();
     if (!m_input || m_source->error() != QAudio::NoError) {
         close();
@@ -65,6 +74,7 @@ QByteArray Recorder::stop()
     if (m_input) {
         read();
     }
+    m_missedMs = std::max<qint64>(0, m_started.elapsed() - m_pcm.size() * 1000 / (qsizetype(rate) * qsizetype(sizeof(qint16))));
     close();
     return std::exchange(m_pcm, {});
 }
@@ -88,6 +98,11 @@ bool Recorder::isAwake() const
 bool Recorder::hasSound() const
 {
     return m_hasSound;
+}
+
+qint64 Recorder::missedMs() const
+{
+    return m_missedMs;
 }
 
 void Recorder::warmUp()

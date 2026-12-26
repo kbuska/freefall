@@ -135,3 +135,32 @@ def test_app_skips_just_the_repeated_line_and_finishes_the_check(rest):
             await s.close()
 
     asyncio.run(run())
+
+
+LINK = 'open "https://example.com"\n'
+
+
+def test_a_link_is_opened_once_while_its_page_loads():
+    """Live (KDE app): the new tab changed the screen every turn, so the repeat
+    guard saw progress and the same page was opened five times."""
+    brain, provider, _, _ = _live([LINK, LINK, 'done "opened"\n'], max_turns=6)
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("go to example.com"))
+    assert result.status != "stuck" and result.summary == "opened"
+    assert brain.confirmed.count('open "https://example.com" (ok)') == 1
+    assert "already ran and was not run again" in provider.calls[2]["messages"][1].content
+
+
+def test_a_model_that_only_opens_the_same_link_is_stopped():
+    brain, provider, _, _ = _live(LINK * 2, max_turns=6)
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("go to example.com"))
+    assert result.status == "stuck" and len(provider.calls) == 3
+    assert result.stuck_reason.startswith("it is open")
+
+
+def test_a_link_can_be_opened_again_after_another_action():
+    brain, _, _, _ = _live([LINK, "click 1 1\n", LINK, 'done "back"\n'], max_turns=6)
+    result = asyncio.run(brain.run("go back to example.com"))
+    assert result.summary == "back"
+    assert brain.confirmed.count('open "https://example.com" (ok)') == 2

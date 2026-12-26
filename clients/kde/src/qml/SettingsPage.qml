@@ -114,6 +114,22 @@ Kirigami.ScrollablePage {
                         onClicked: page.app.speechModel.remove()
                     }
                 }
+                Controls.Label {
+                    visible: language.visible
+                    text: i18n("You speak")
+                }
+                Controls.ComboBox {
+                    id: language
+
+                    Layout.fillWidth: true
+                    visible: page.app.voice !== App.VoiceOff
+                    Accessible.name: i18n("The language you speak")
+                    textRole: "text"
+                    valueRole: "value"
+                    model: page.app.languages
+                    Component.onCompleted: currentIndex = indexOfValue(page.app.language)
+                    onActivated: page.app.language = currentValue
+                }
                 Controls.ProgressBar {
                     Layout.fillWidth: true
                     visible: page.app.voice === App.VoiceLocal && page.app.speechModel.downloading

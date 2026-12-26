@@ -230,6 +230,7 @@ The client writes:
 | `confirm` | `id`, `summary` (the command and why it asks), `seconds` until no answer is a no, `typing` (plain text for a field nothing could read, maybe a password field) |
 | `say`, `note` | `text`: a reply for the user, a line of the session log |
 | `error` | `code`, `message` from the brain |
+| `summary` | `text`: what the model says it did, before `ended` with `done`; not every model says it |
 | `ended` | always last: `outcome` (`done`, `stopped`, `declined`, `timed_out`, `failed`), `message` |
 
 `--mode drive` clicks and types for real, and only `app` takes it: a terminal

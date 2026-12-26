@@ -36,15 +36,16 @@ void show(QQuickWindow *window)
     KWindowSystem::activateWindow(window);
 }
 
-/// The listening sign: above all windows at the bottom of the screen, never
-/// in the way of a click or a key.
-void placeSign(QQuickWindow *sign)
+/// Above all windows at the bottom of the screen, and never in the way of a
+/// key. The listening sign lets clicks through too; the answer has buttons.
+void placeAbove(QQuickWindow *sign, const QString &scope, bool clickable)
 {
     constexpr int margin = 80; // clear of a panel at the bottom
-    sign->setFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::ToolTip | Qt::WindowTransparentForInput | Qt::WindowDoesNotAcceptFocus);
+    sign->setFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::ToolTip | Qt::WindowDoesNotAcceptFocus);
+    sign->setFlag(Qt::WindowTransparentForInput, !clickable);
     if (KWindowSystem::isPlatformWayland()) {
         auto *layer = LayerShellQt::Window::get(sign);
-        layer->setScope(u"freefall-listening"_s);
+        layer->setScope(scope);
         layer->setLayer(LayerShellQt::Window::LayerOverlay);
         layer->setAnchors(LayerShellQt::Window::AnchorBottom);
         layer->setMargins({0, 0, 0, margin});
@@ -95,11 +96,13 @@ int main(int argc, char **argv)
     engine.setInitialProperties({{u"app"_s, QVariant::fromValue(&app)}});
     engine.loadFromModule("ai.freefall.kde", "Main");
     engine.loadFromModule("ai.freefall.kde", "ListeningSign");
-    if (engine.rootObjects().size() != 2) {
+    engine.loadFromModule("ai.freefall.kde", "AnswerOverlay");
+    if (engine.rootObjects().size() != 3) {
         return 1;
     }
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
-    placeSign(qobject_cast<QQuickWindow *>(engine.rootObjects().constLast()));
+    placeAbove(qobject_cast<QQuickWindow *>(engine.rootObjects().at(1)), u"freefall-listening"_s, false);
+    placeAbove(qobject_cast<QQuickWindow *>(engine.rootObjects().at(2)), u"freefall-answer"_s, true);
 
     QAction open(i18n("Open Freefall"));
     open.setObjectName(u"open"_s);

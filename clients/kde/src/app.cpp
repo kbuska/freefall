@@ -7,6 +7,8 @@
 #include <QLocale>
 #include <QTimer>
 
+#include <algorithm>
+
 namespace
 {
 const QString openRouterKey = QStringLiteral("OPENROUTER_API_KEY");
@@ -14,7 +16,16 @@ const QString hostedSpeech = QStringLiteral("openrouter:openai/whisper-large-v3-
 const QString defaultSpeechModel = QStringLiteral("whisper:small");
 constexpr int tailMs = 200; // the last word is still on its way when the key goes up
 constexpr int shortestTalkMs = tailMs + 300; // less is a tap, not words
+// Whisper is less sure of a word at the very start of a recording.
+constexpr int leadMs = 300;
 constexpr int hideMs = 400; // for the window to be gone and the one below to have the focus
+const QString anyLanguage = QStringLiteral("auto");
+// Those the brain has a name for (audio/stt.py).
+constexpr QLatin1String spokenLanguages[] = {
+    QLatin1String("ar"), QLatin1String("zh"), QLatin1String("nl"), QLatin1String("en"), QLatin1String("fr"), QLatin1String("de"),
+    QLatin1String("hi"), QLatin1String("it"), QLatin1String("ja"), QLatin1String("ko"), QLatin1String("pl"), QLatin1String("pt"),
+    QLatin1String("ru"), QLatin1String("es"), QLatin1String("tr"), QLatin1String("uk"),
+};
 constexpr int localMaxWidth = 1280; // a local model reads a smaller screenshot much sooner
 
 KConfigGroup group(const KSharedConfig::Ptr &config)
@@ -47,6 +58,14 @@ QString voiceName(App::Voice voice)
     }
     return QStringLiteral("off");
 }
+/// Whisper guesses the language of every recording otherwise, and guesses
+/// wrong for a short one.
+QString systemLanguage()
+{
+    const QString code = QLocale::system().name().section(u'_', 0, 0);
+    return std::find(std::begin(spokenLanguages), std::end(spokenLanguages), code) != std::end(spokenLanguages) ? code : anyLanguage;
+}
+
 }
 
 App::App(const QString &brain, const QString &client, KSharedConfig::Ptr config, QObject *parent)
@@ -72,6 +91,7 @@ App::App(const QString &brain, const QString &client, KSharedConfig::Ptr config,
     }
     m_voiceModel = group(m_config).readEntry("SpeechModel", defaultSpeechModel);
     m_speechModel.setSpec(m_voiceModel);
+    m_language = group(m_config).readEntry("Language", systemLanguage());
 
     connect(this, &App::listeningChanged, this, &App::signChanged);
     connect(this, &App::stateChanged, this, &App::signChanged);
@@ -84,8 +104,7 @@ App::App(const QString &brain, const QString &client, KSharedConfig::Ptr config,
     connect(&m_recorder, &Recorder::failed, this, [this](const QString &why) {
         m_quietStop = true;
         stop();
-        m_messages.add(Messages::Error, why);
-        Q_EMIT showRequested();
+        report(Messages::Error, why);
     });
 
     connect(&m_engine, &Engine::ready, this, &App::startRun);
@@ -99,6 +118,7 @@ App::App(const QString &brain, const QString &client, KSharedConfig::Ptr config,
     connect(&m_run, &ClientRun::heard, this, [this](const QString &text) {
         m_spoken = false;
         m_heardMs = m_clock.elapsed();
+        m_answerTo = text;
         m_messages.add(Messages::Request, text);
     });
     connect(&m_run, &ClientRun::step, this, [this](const QString &line, bool ok, const QString &error) {
@@ -107,6 +127,9 @@ App::App(const QString &brain, const QString &client, KSharedConfig::Ptr config,
             m_firstStepMs = m_clock.elapsed();
         }
         m_answered = true;
+        if (ok) {
+            m_steps.append(describeStep(line));
+        }
         m_messages.add(ok ? Messages::Step : Messages::FailedStep, describeStep(line), ok ? line : describeStepError(error));
     });
     connect(&m_run, &ClientRun::confirmNeeded, this, [this](const QString &id, const QString &summary, bool typing) {
@@ -121,7 +144,11 @@ App::App(const QString &brain, const QString &client, KSharedConfig::Ptr config,
     });
     connect(&m_run, &ClientRun::said, this, [this](const QString &text) {
         m_answered = true;
+        m_replies.append(text);
         m_messages.add(Messages::Reply, text);
+    });
+    connect(&m_run, &ClientRun::summarized, this, [this](const QString &text) {
+        m_summary = text;
     });
     connect(&m_run, &ClientRun::note, this, [this](const QString &text) {
         m_messages.add(Messages::Note, text);
@@ -228,6 +255,35 @@ void App::setVoiceModel(const QString &spec)
     }
 }
 
+QString App::language() const
+{
+    return m_language;
+}
+
+void App::setLanguage(const QString &code)
+{
+    if (code != m_language) {
+        m_language = code;
+        auto settings = group(m_config);
+        settings.writeEntry("Language", code);
+        m_config->sync();
+        Q_EMIT voiceChanged();
+    }
+}
+
+QVariantList App::languages() const
+{
+    const auto choice = [](const QString &text, const QString &code) {
+        return QVariantMap{{QStringLiteral("text"), text}, {QStringLiteral("value"), code}};
+    };
+    QVariantList all{choice(i18n("Any language (less reliable)"), anyLanguage)};
+    for (const QLatin1String code : spokenLanguages) {
+        const QLocale locale{QString(code)};
+        all.append(choice(QLocale::languageToString(locale.language()), code));
+    }
+    return all;
+}
+
 SpeechModel *App::speechModel()
 {
     return &m_speechModel;
@@ -269,11 +325,57 @@ QString App::signText() const
     return m_spoken && busy() && m_state != State::Consent && m_state != State::Stopping ? i18n("Got it, one moment…") : QString();
 }
 
+QString App::answer() const
+{
+    return m_answer;
+}
+
+QString App::answerTo() const
+{
+    return m_answerTo;
+}
+
+bool App::answerFailed() const
+{
+    return m_answerFailed;
+}
+
+void App::showAnswer(const QString &text, bool failed)
+{
+    m_answer = text;
+    m_answerFailed = failed;
+    Q_EMIT answerChanged();
+}
+
+void App::closeAnswer(bool openWindow)
+{
+    if (!m_answer.isEmpty()) {
+        m_answer.clear();
+        Q_EMIT answerChanged();
+    }
+    if (openWindow) {
+        Q_EMIT showRequested();
+    }
+}
+
+void App::report(int kind, const QString &text, const QString &detail)
+{
+    m_messages.add(Messages::Kind(kind), text, detail);
+    if (m_fromShortcut) {
+        showAnswer(text, kind == Messages::Error);
+    } else {
+        Q_EMIT showRequested();
+    }
+}
+
 void App::startTalking(bool fromWindow)
 {
     if (busy()) {
         return;
     }
+    closeAnswer(); // it must not be in the picture of the screen
+    m_answerTo.clear();
+    m_fromShortcut = !fromWindow;
     if (m_voice == VoiceOff) {
         needSetting(i18n("Choose how Freefall turns your voice into text in the settings, then try again."));
     } else if (m_voice == VoiceOpenRouter && !keySaved() && !m_keys.inMemory(openRouterKey)) {
@@ -296,7 +398,6 @@ void App::startTalking(bool fromWindow)
         }
         refuse(why);
     }
-    Q_EMIT showRequested();
 }
 
 void App::stopTalking()
@@ -316,21 +417,18 @@ void App::finishTalking()
         return;
     }
     const bool heard = m_recorder.hasSound();
-    const QByteArray recording = m_recorder.stop();
+    QByteArray recording = m_recorder.stop();
     Q_EMIT listeningChanged();
     const bool tapped = recording.size() < qsizetype(Recorder::rate) * 2 * shortestTalkMs / 1000;
     if (tapped || !heard) {
         m_quietStop = true;
         stop();
-        m_messages.add(Messages::Note,
-                       tapped ? i18n("Nothing was recorded. Hold the key or the button while you talk.")
-                              : i18n("The microphone gave no sound. Check System Settings > Sound: it may be muted."));
-        Q_EMIT showRequested();
+        report(Messages::Note,
+               tapped ? i18n("Nothing was recorded. Hold the key or the button while you talk.")
+                      : i18n("The microphone gave no sound. Check System Settings > Sound: it may be muted."));
         return;
     }
-    if (!acting()) {
-        Q_EMIT showRequested(); // the plan appears in the window
-    }
+    recording.prepend(QByteArray(qsizetype(Recorder::rate) * 2 * leadMs / 1000, '\0'));
     m_clock.start();
     setState(State::Starting);
     if (m_run.isRunning()) {
@@ -357,7 +455,8 @@ QString App::timing() const
         return QLocale().toString(double(ms) / 1000, 'f', 1);
     };
     const QString steps = i18n("First step after %1 s", seconds(m_firstStepMs));
-    return m_heardMs > 0 ? i18n("Your words after %1 s. %2", seconds(m_heardMs), steps) : steps;
+    return m_heardMs > 0 ? i18n("The microphone missed the first %1 s. Your words after %2 s. %3", seconds(m_recorder.missedMs()), seconds(m_heardMs), steps)
+                         : steps;
 }
 
 QString App::speechSpec(bool hasKey) const
@@ -537,6 +636,8 @@ void App::send(const QString &request)
     if (text.isEmpty() || busy()) {
         return;
     }
+    closeAnswer();
+    m_fromShortcut = false;
     m_messages.add(Messages::Request, text);
     begin(text, {});
 }
@@ -560,6 +661,9 @@ void App::getReady()
     m_lastError.clear();
     m_planned = false;
     m_answered = false;
+    m_replies.clear();
+    m_steps.clear();
+    m_summary.clear();
     const bool haveKey = keySaved() || m_keys.inMemory(openRouterKey);
     if (m_provider == Local && model().isEmpty()) {
         needSetting(i18n("Choose a local model in the settings, then ask again."));
@@ -586,6 +690,7 @@ void App::getReady()
 
 void App::needSetting(const QString &why)
 {
+    m_fromShortcut = false; // the settings are in the window
     refuse(why);
     Q_EMIT settingsNeeded();
 }
@@ -595,7 +700,7 @@ void App::startEngine(const QString &key)
     if (m_state == State::Unlocking) {
         setState(State::Starting);
     }
-    m_engine.ensure({model(), key.isEmpty() ? QString() : openRouterKey, key, speechSpec(!key.isEmpty())});
+    m_engine.ensure({model(), key.isEmpty() ? QString() : openRouterKey, key, speechSpec(!key.isEmpty()), m_voice == VoiceOff ? QString(anyLanguage) : m_language});
 }
 
 void App::startRun()
@@ -669,6 +774,7 @@ void App::answerConfirm(bool approve, bool allowTyping)
 void App::stop()
 {
     closeMicrophone();
+    closeAnswer();
     if (m_state == State::Idle) {
         return;
     }
@@ -690,34 +796,49 @@ void App::refuse(const QString &why)
     ++m_requests;
     m_request.clear();
     m_recording.clear();
-    m_messages.add(Messages::Error, why);
     setState(State::Idle);
+    report(Messages::Error, why);
 }
 
 void App::runEnded(const QString &outcome, const QString &message)
 {
     closeMicrophone();
+    QString text;
+    auto kind = Messages::Note;
     if (outcome == QLatin1String("done")) {
-        if (m_planned && m_runActs) {
-            m_messages.add(Messages::Note, i18n("Done."), timing());
+        if (m_planned && !m_runActs) {
+            text = i18n("That's the plan. Nothing was clicked or typed.");
         } else if (m_planned) {
-            m_messages.add(Messages::Note, i18n("That's the plan. Nothing was clicked or typed."), timing());
+            text = m_summary.isEmpty() || !m_replies.isEmpty() ? i18n("Done.") : m_summary;
         } else if (!m_answered) {
-            m_messages.add(Messages::Note, i18n("The model finished without suggesting any steps."));
+            text = m_summary.isEmpty() ? i18n("The model finished without suggesting any steps.") : m_summary;
+            kind = m_summary.isEmpty() ? Messages::Note : Messages::Reply;
         }
     } else if (outcome == QLatin1String("stopped")) {
-        if (!m_quietStop) {
-            m_messages.add(Messages::Note, i18n("Stopped."));
-        }
+        text = m_quietStop ? QString() : i18n("Stopped.");
     } else if (outcome == QLatin1String("declined")) {
-        m_messages.add(Messages::Note, i18n("Nothing was sent."));
-    } else if (outcome == QLatin1String("timed_out")) {
-        m_messages.add(Messages::Error, i18n("Freefall gave up: the model took too long."));
-    } else if (outcome == QLatin1String("failed") && message != m_lastError) {
-        m_messages.add(Messages::Error, message.isEmpty() ? i18n("The request failed.") : message);
+        text = i18n("Nothing was sent.");
+    } else {
+        kind = Messages::Error;
+        text = outcome == QLatin1String("timed_out") ? i18n("Freefall gave up: the model took too long.")
+            : message.isEmpty()                      ? i18n("The request failed.")
+                                                     : message;
+    }
+    if (!text.isEmpty() && (kind != Messages::Error || text != m_lastError)) {
+        m_messages.add(kind, text, m_planned && kind == Messages::Note ? timing() : QString());
     }
     setState(State::Idle);
-    if (std::exchange(m_runActs, false)) {
-        Q_EMIT showRequested();
+    const bool acted = std::exchange(m_runActs, false);
+    if (!m_fromShortcut) {
+        if (acted) {
+            Q_EMIT showRequested();
+        }
+    } else if (kind == Messages::Error || m_replies.isEmpty()) {
+        const bool plan = m_planned && !acted && kind == Messages::Note;
+        if (!text.isEmpty()) {
+            showAnswer(plan ? m_steps.join(u'\n') + QStringLiteral("\n\n") + text : text, kind == Messages::Error);
+        }
+    } else {
+        showAnswer(m_replies.join(QStringLiteral("\n\n")));
     }
 }

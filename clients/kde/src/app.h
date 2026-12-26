@@ -35,6 +35,10 @@ class App : public QObject
     /// Who turns what the user says into text. Off until the user picks one.
     Q_PROPERTY(Voice voice READ voice WRITE setVoice NOTIFY voiceChanged)
     Q_PROPERTY(QString voiceModel READ voiceModel WRITE setVoiceModel NOTIFY voiceChanged)
+    /// What the user speaks: a code such as "en", or "auto".
+    Q_PROPERTY(QString language READ language WRITE setLanguage NOTIFY voiceChanged)
+    /// The choices for it: `text` and `value`.
+    Q_PROPERTY(QVariantList languages READ languages CONSTANT)
     Q_PROPERTY(SpeechModel *speechModel READ speechModel CONSTANT)
     Q_PROPERTY(QString talkShortcut READ talkShortcut NOTIFY voiceChanged)
     /// The microphone is open.
@@ -44,6 +48,11 @@ class App : public QObject
     Q_PROPERTY(qreal level READ level NOTIFY levelChanged)
     /// What the sign above all windows says; empty: no sign.
     Q_PROPERTY(QString signText READ signText NOTIFY signChanged)
+    /// The answer to a request spoken with the shortcut, shown above all
+    /// windows instead of in Freefall's own. Empty: none.
+    Q_PROPERTY(QString answer READ answer NOTIFY answerChanged)
+    Q_PROPERTY(QString answerTo READ answerTo NOTIFY answerChanged)
+    Q_PROPERTY(bool answerFailed READ answerFailed NOTIFY answerChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY stateChanged)
     Q_PROPERTY(bool askingConsent READ askingConsent NOTIFY stateChanged)
     Q_PROPERTY(bool confirming READ confirming NOTIFY stateChanged)
@@ -78,6 +87,9 @@ public:
     void setVoice(Voice voice);
     QString voiceModel() const;
     void setVoiceModel(const QString &spec);
+    QString language() const;
+    void setLanguage(const QString &code);
+    QVariantList languages() const;
     SpeechModel *speechModel();
     QString talkShortcut() const;
     void setTalkShortcut(const QString &keys);
@@ -85,6 +97,9 @@ public:
     bool hearing() const;
     qreal level() const;
     QString signText() const;
+    QString answer() const;
+    QString answerTo() const;
+    bool answerFailed() const;
     bool busy() const;
     bool askingConsent() const;
     bool confirming() const;
@@ -98,6 +113,8 @@ public:
     /// `fromWindow`: with the button in the window, which has to stay then.
     Q_INVOKABLE void startTalking(bool fromWindow = false);
     Q_INVOKABLE void stopTalking();
+    /// The user is done with the answer, or wants it in the window.
+    Q_INVOKABLE void closeAnswer(bool openWindow = false);
     Q_INVOKABLE void answerConsent(bool accept);
     Q_INVOKABLE void answerConfirm(bool approve, bool allowTyping = false);
     Q_INVOKABLE void chooseModel(const QString &spec);
@@ -116,6 +133,7 @@ Q_SIGNALS:
     void listeningChanged();
     void levelChanged();
     void signChanged();
+    void answerChanged();
     void stateChanged();
     void recipientsChanged();
     /// The request needs a setting first (a key, a model).
@@ -143,6 +161,10 @@ private:
     void startRun();
     void runEnded(const QString &outcome, const QString &message);
     void refuse(const QString &why);
+    /// Tell the user how it went: above all windows when they used the
+    /// shortcut, or else in the window.
+    void report(int kind, const QString &text, const QString &detail = {});
+    void showAnswer(const QString &text, bool failed = false);
 
     QString m_client;
     KSharedConfig::Ptr m_config;
@@ -157,6 +179,7 @@ private:
     State m_state = State::Idle;
     Voice m_voice = VoiceOff;
     QString m_voiceModel;
+    QString m_language;
     QString m_talkShortcut;
     int m_requests = 0; ///< tells a request from the one before it
     QString m_request; ///< waiting for the key or the engine
@@ -164,6 +187,13 @@ private:
     bool m_spoken = false; ///< this request, and it is not text yet
     QString m_clientState; ///< what the client said while the user talked
     bool m_quietStop = false; ///< a tap on the talk key is no request to report on
+    bool m_fromShortcut = false; ///< spoken with the shortcut: the answer goes above all windows
+    QStringList m_replies; ///< of this request
+    QStringList m_steps; ///< of this request, in words
+    QString m_summary; ///< what the model says it did
+    QString m_answer;
+    QString m_answerTo;
+    bool m_answerFailed = false;
     QElapsedTimer m_clock; ///< since the user let go of the key or pressed Ask
     qint64 m_heardMs = 0;
     qint64 m_firstStepMs = 0;

@@ -20,7 +20,8 @@ it would take. Turn on **Click and type for me** and it does them.
 The switch is off every time Freefall starts. While it is on:
 
 - Freefall's window hides while it works, and comes back for a question and at
-  the end. **Meta+Shift+Esc stops it** at any time. Without a key for that,
+  the end (after a request spoken with the shortcut, the answer is above your
+  windows instead). **Meta+Shift+Esc stops it** at any time. Without a key for that,
   the switch stays off.
 - Plasma asks once for the screen **and** for control of the mouse and
   keyboard.
@@ -48,6 +49,16 @@ sends nothing of it before you let go.
 Recordings are never written to disk. The stop key throws one away. What
 Freefall heard appears in the window as your request; with **Click and type for
 me** on, it acts on it at once.
+
+**The answer** to a request spoken with Meta+Shift+Space appears above your
+windows. It never takes the keyboard, and goes away by itself unless the
+pointer is on it; its buttons open Freefall's window or close it. The answer to
+a typed request is in the window.
+
+**You speak** in the settings starts as your system's language. Without a
+language, Whisper guesses one for every recording and is often wrong for a
+short one. If words go missing, hover over the last line of a request: it says
+how much the microphone missed and how long each part took.
 
 ## Install from source on Fedora KDE
 

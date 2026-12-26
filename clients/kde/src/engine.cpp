@@ -149,6 +149,8 @@ void Engine::start()
                       m_choice.spec,
                       QStringLiteral("--stt"),
                       m_choice.speech,
+                      QStringLiteral("--stt-language"),
+                      m_choice.language,
                       QStringLiteral("--only-named-hosted")});
     m_poll.start();
 }
