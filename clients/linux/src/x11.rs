@@ -11,10 +11,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
-use freefall_client_core::backend::{Capture, Frame, Input};
-use freefall_client_core::plan::PlannedEvent;
+use freefall_client_core::backend::{Capture, Frame};
+use freefall_client_core::plan::Held;
 use freefall_client_core::privacy::{CapturePlan, ProcessProbe, TargetBinding, WindowInfo, black_out};
-use freefall_client_core::protocol::{DisplayInfo, Mode};
+use freefall_client_core::protocol::DisplayInfo;
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::Event;
 use x11rb::protocol::composite::{self, ConnectionExt as _};
@@ -28,7 +28,7 @@ use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
-use crate::input::{self, Op};
+use crate::input::{Op, Poster};
 use crate::keysyms;
 use crate::monitor;
 use crate::pixels::{self, Canvas, PixelFormat};
@@ -642,9 +642,11 @@ impl XTestInput {
         Ok(XTestInput { x })
     }
 
-    fn user_holds_modifier(&self) -> Result<bool, String> {
+    /// A modifier is down that the agent does not hold itself.
+    fn user_holds_modifier(&self, held: &Held) -> Result<bool, String> {
+        let own: Vec<u32> = held.keys().iter().filter_map(|k| keysyms::keysym(k).ok()).collect();
         let keys = self.x.conn.query_keymap().map_err(e)?.reply().map_err(e)?.keys;
-        for sym in keysyms::MODIFIERS {
+        for sym in keysyms::MODIFIERS.into_iter().filter(|s| !own.contains(s)) {
             for (code, _) in self.x.keycodes_for(sym)? {
                 if keys[(code / 8) as usize] & (1 << (code % 8)) != 0 {
                     return Ok(true);
@@ -715,51 +717,47 @@ impl XTestInput {
     }
 }
 
-impl Input for XTestInput {
+impl Poster for XTestInput {
     fn name(&self) -> &'static str {
         "xtest"
     }
 
-    fn post(
-        &mut self,
-        events: &[PlannedEvent],
-        mode: Mode,
-        target: Option<TargetBinding>,
-    ) -> Result<&'static str, String> {
-        if mode != Mode::Drive {
-            return input::ElementsOnly.post(events, mode, target);
-        }
-        if self.user_holds_modifier()? {
+    fn ready(&self, held: &Held) -> Result<(), String> {
+        if self.user_holds_modifier(held)? {
             return Err("bad_command: the user holds a modifier key".into());
         }
-        for op in input::ops(events)? {
-            match op {
-                Op::Motion { x, y } => {
-                    self.fake(xproto::MOTION_NOTIFY_EVENT, 0, x.floor() as i16, y.floor() as i16)?;
+        Ok(())
+    }
+
+    fn post_op(&mut self, op: &Op) -> Result<(), String> {
+        match *op {
+            Op::Motion { x, y } => self.fake(xproto::MOTION_NOTIFY_EVENT, 0, x.floor() as i16, y.floor() as i16),
+            Op::Button { button, press } => {
+                let kind = if press {
+                    xproto::BUTTON_PRESS_EVENT
+                } else {
+                    xproto::BUTTON_RELEASE_EVENT
+                };
+                self.fake(kind, keysyms::x_button(button), 0, 0)
+            }
+            Op::Scroll { x_button, count } => {
+                for _ in 0..count {
+                    self.fake(xproto::BUTTON_PRESS_EVENT, x_button, 0, 0)?;
+                    self.fake(xproto::BUTTON_RELEASE_EVENT, x_button, 0, 0)?;
                 }
-                Op::Button { button, press } => {
-                    let kind = if press {
-                        xproto::BUTTON_PRESS_EVENT
-                    } else {
-                        xproto::BUTTON_RELEASE_EVENT
-                    };
-                    self.fake(kind, keysyms::x_button(button), 0, 0)?;
-                }
-                Op::Scroll { x_button, count } => {
-                    for _ in 0..count {
-                        self.fake(xproto::BUTTON_PRESS_EVENT, x_button, 0, 0)?;
-                        self.fake(xproto::BUTTON_RELEASE_EVENT, x_button, 0, 0)?;
-                    }
-                }
-                Op::Key { keysym, press } => self.key(keysym, press)?,
-                Op::Sleep { ms } => {
-                    self.x.conn.flush().map_err(e)?;
-                    std::thread::sleep(std::time::Duration::from_millis(ms));
-                }
+                Ok(())
+            }
+            Op::Key { keysym, press } => self.key(keysym, press),
+            Op::Sleep { ms } => {
+                self.x.conn.flush().map_err(e)?;
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                Ok(())
             }
         }
-        self.x.conn.sync().map_err(e)?;
-        Ok("hid-events")
+    }
+
+    fn flush(&mut self) -> Result<(), String> {
+        self.x.conn.sync().map_err(e)
     }
 }
 

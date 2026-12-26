@@ -22,6 +22,7 @@ use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
 use freefall_client_core::safety::{EVENT_TAG, UserEventKind};
 use freefall_linux::atspi_dbus::DbusSource;
 use freefall_linux::ax::AtspiAx;
+use freefall_linux::input::Tracked;
 use freefall_linux::monitor::ChannelMonitor;
 use freefall_linux::proc::ProcProbe;
 use freefall_linux::x11::{X11, X11Capture, XTestInput, start_monitor};
@@ -179,7 +180,7 @@ fn xvfb_end_to_end() {
     let (mut monitor, tx) = ChannelMonitor::new();
     start_monitor(tx).unwrap();
     std::thread::sleep(Duration::from_millis(200));
-    let mut xtest = XTestInput::new(X11::connect().unwrap()).unwrap();
+    let mut xtest = Tracked::new(XTestInput::new(X11::connect().unwrap()).unwrap());
     let esc = [
         PlannedEvent::KeyDown { key: "escape".into() },
         PlannedEvent::KeyUp { key: "escape".into() },

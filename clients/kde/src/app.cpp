@@ -4,10 +4,12 @@
 
 #include <KConfigGroup>
 #include <KLocalizedString>
+#include <QTimer>
 
 namespace
 {
 const QString openRouterKey = QStringLiteral("OPENROUTER_API_KEY");
+constexpr int hideMs = 400; // for the window to be gone and the one below to have the focus
 constexpr int localMaxWidth = 1280; // a local model reads a smaller screenshot much sooner
 
 KConfigGroup group(const KSharedConfig::Ptr &config)
@@ -59,6 +61,9 @@ App::App(const QString &brain, const QString &client, KSharedConfig::Ptr config,
             Q_EMIT showRequested();
         } else if (state == QLatin1String("opening_screen")) {
             setState(State::Opening);
+            if (m_runActs) {
+                Q_EMIT hideRequested();
+            }
         } else if (state == QLatin1String("looking")) {
             setState(State::Looking);
         } else if (state == QLatin1String("thinking")) {
@@ -69,6 +74,16 @@ App::App(const QString &brain, const QString &client, KSharedConfig::Ptr config,
         m_planned = m_planned || ok;
         m_answered = true;
         m_messages.add(ok ? Messages::Step : Messages::FailedStep, describeStep(line), ok ? line : describeStepError(error));
+    });
+    connect(&m_run, &ClientRun::confirmNeeded, this, [this](const QString &id, const QString &summary, bool typing) {
+        if (m_state == State::Stopping) {
+            return;
+        }
+        m_confirmId = id;
+        m_confirmText = describeQuestion(summary);
+        m_confirmTyping = typing;
+        setState(State::Confirm);
+        Q_EMIT showRequested();
     });
     connect(&m_run, &ClientRun::said, this, [this](const QString &text) {
         m_answered = true;
@@ -111,7 +126,39 @@ void App::setProvider(Provider provider)
     m_keyMessage.clear();
     Q_EMIT keyChanged();
     Q_EMIT choiceChanged();
+    Q_EMIT actingChanged();
     loadModels();
+}
+
+bool App::acting() const
+{
+    return m_acting && canAct();
+}
+
+void App::setActing(bool acting)
+{
+    if (acting != m_acting) {
+        m_acting = acting;
+        Q_EMIT actingChanged();
+    }
+}
+
+bool App::canAct() const
+{
+    return m_provider != Demo && !m_stopShortcut.isEmpty();
+}
+
+QString App::stopShortcut() const
+{
+    return m_stopShortcut;
+}
+
+void App::setStopShortcut(const QString &keys)
+{
+    if (keys != m_stopShortcut) {
+        m_stopShortcut = keys;
+        Q_EMIT actingChanged();
+    }
 }
 
 QString App::model() const
@@ -215,6 +262,21 @@ bool App::askingConsent() const
     return m_state == State::Consent;
 }
 
+bool App::confirming() const
+{
+    return m_state == State::Confirm;
+}
+
+QString App::confirmText() const
+{
+    return m_confirmText;
+}
+
+bool App::confirmTyping() const
+{
+    return m_confirmTyping;
+}
+
 QString App::status() const
 {
     switch (m_state) {
@@ -231,7 +293,9 @@ QString App::status() const
     case State::Looking:
         return i18n("Looking at your screen…");
     case State::Thinking:
-        return i18n("Working out the steps…");
+        return m_runActs ? i18n("Working…") : i18n("Working out the steps…");
+    case State::Confirm:
+        return i18n("Waiting for your answer");
     case State::Stopping:
         return i18n("Stopping…");
     }
@@ -308,6 +372,7 @@ void App::startRun()
     options.brainUrl = m_engine.url();
     options.token = m_engine.token();
     options.fakeScreen = m_provider == Demo;
+    options.act = m_runActs = acting();
     options.maxWidth = m_provider == Local ? localMaxWidth : 0;
     m_run.start(options, std::exchange(m_request, {}));
 }
@@ -318,6 +383,20 @@ void App::answerConsent(bool accept)
         setState(accept ? State::Opening : State::Stopping);
         m_run.answerConsent(accept);
     }
+}
+
+void App::answerConfirm(bool approve, bool allowTyping)
+{
+    if (m_state != State::Confirm) {
+        return;
+    }
+    setState(State::Thinking);
+    Q_EMIT hideRequested();
+    QTimer::singleShot(hideMs, this, [this, id = m_confirmId, approve, allowTyping] {
+        if (m_state != State::Stopping) {
+            m_run.answerConfirm(id, approve, allowTyping);
+        }
+    });
 }
 
 void App::stop()
@@ -345,7 +424,9 @@ void App::refuse(const QString &why)
 void App::runEnded(const QString &outcome, const QString &message)
 {
     if (outcome == QLatin1String("done")) {
-        if (m_planned) {
+        if (m_planned && m_runActs) {
+            m_messages.add(Messages::Note, i18n("Done."));
+        } else if (m_planned) {
             m_messages.add(Messages::Note, i18n("That's the plan. Nothing was clicked or typed."));
         } else if (!m_answered) {
             m_messages.add(Messages::Note, i18n("The model finished without suggesting any steps."));
@@ -360,4 +441,7 @@ void App::runEnded(const QString &outcome, const QString &message)
         m_messages.add(Messages::Error, message.isEmpty() ? i18n("The request failed.") : message);
     }
     setState(State::Idle);
+    if (std::exchange(m_runActs, false)) {
+        Q_EMIT showRequested();
+    }
 }

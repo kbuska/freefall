@@ -37,7 +37,7 @@ QStringList ClientRun::arguments(const Options &options)
                      QStringLiteral("--brain"),
                      options.brainUrl,
                      QStringLiteral("--mode"),
-                     QStringLiteral("dry-run"),
+                     options.act ? QStringLiteral("drive") : QStringLiteral("dry-run"),
                      QStringLiteral("--seconds"),
                      QString::number(runSeconds)};
     if (options.fakeScreen) {
@@ -90,6 +90,14 @@ void ClientRun::answerConsent(bool accept)
     send({{QStringLiteral("type"), QStringLiteral("consent")}, {QStringLiteral("accept"), accept}});
 }
 
+void ClientRun::answerConfirm(const QString &id, bool approve, bool allowTyping)
+{
+    send({{QStringLiteral("type"), QStringLiteral("confirm")},
+          {QStringLiteral("id"), id},
+          {QStringLiteral("approve"), approve},
+          {QStringLiteral("allow_typing"), allowTyping}});
+}
+
 void ClientRun::stop()
 {
     if (!m_process || m_stopping) {
@@ -137,6 +145,8 @@ void ClientRun::handle(const QJsonObject &event)
         Q_EMIT stateChanged(text("state"));
     } else if (kind == QLatin1String("step")) {
         Q_EMIT step(text("line"), event.value(QLatin1String("ok")).toBool(), text("error"));
+    } else if (kind == QLatin1String("confirm")) {
+        Q_EMIT confirmNeeded(text("id"), text("summary"), event.value(QLatin1String("typing")).toBool());
     } else if (kind == QLatin1String("say")) {
         Q_EMIT said(text("text"));
     } else if (kind == QLatin1String("note")) {

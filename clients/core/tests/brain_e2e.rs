@@ -420,6 +420,7 @@ fn a_desktop_app_gets_the_demo_as_steps() {
                 backends,
                 target: FAKE_TARGET,
                 user_events: Box::new(Vec::new),
+                opener: None,
             })
         },
     );

@@ -42,6 +42,14 @@ private Q_SLOTS:
         QCOMPARE(describeStep(u"something new 1"_s), u"something new 1"_s);
     }
 
+    void questionsKeepTheirReason()
+    {
+        QCOMPARE(describeQuestion(u"press space (button \"Delete (all)\")"_s), u"Press space (button \"Delete (all)\")"_s);
+        QCOMPARE(describeQuestion(u"type \"a (b)\" (always asks: payment)"_s), u"Type “a (b)” (payment)"_s);
+        QCOMPARE(describeQuestion(u"type \"a (b)\""_s), u"Type “a (b)”"_s);
+        QCOMPARE(describeQuestion(u"press return"_s), u"Press return"_s);
+    }
+
     void theBrainGetsOneKeyAndNoneFromTheShell()
     {
         const QString made = u"synthetic"_s;
@@ -74,12 +82,14 @@ private Q_SLOTS:
         QCOMPARE(why.first().first().toString(), u"no such model"_s);
     }
 
-    void theRequestIsNotOnTheCommandLineAndNothingActs()
+    void theRequestIsNotOnTheCommandLineAndOnlyTheSwitchActs()
     {
         const QStringList args = ClientRun::arguments({.program = {}, .brainUrl = u"ws://x"_s, .token = u"secret"_s, .fakeScreen = true, .maxWidth = 1280});
         QCOMPARE(args.first(), u"app"_s);
         QCOMPARE(args.at(args.indexOf(u"--mode"_s) + 1), u"dry-run"_s);
         QVERIFY(args.contains(u"--fake"_s) && args.contains(u"1280"_s));
+        const QStringList acts = ClientRun::arguments({.program = {}, .brainUrl = u"ws://x"_s, .token = {}, .act = true});
+        QCOMPARE(acts.at(acts.indexOf(u"--mode"_s) + 1), u"drive"_s);
         QVERIFY(!args.contains(u"--yes"_s) && !args.contains(u"secret"_s));
     }
 
@@ -112,6 +122,29 @@ private Q_SLOTS:
         QVERIFY(!run.isRunning());
         QTest::qWait(200);
         QCOMPARE(ended.count(), 1);
+    }
+
+    void aQuestionGoesOutWithItsAnswer()
+    {
+        QTemporaryDir dir;
+        ClientRun run;
+        QSignalSpy asked(&run, &ClientRun::confirmNeeded);
+        QSignalSpy said(&run, &ClientRun::said);
+        QSignalSpy ended(&run, &ClientRun::ended);
+        run.start({.program = script(dir,
+                                     "read request\n"
+                                     "echo '{\"event\":\"confirm\",\"id\":\"k1\",\"summary\":\"press return\",\"typing\":true}'\n"
+                                     "read answer\n"
+                                     "case \"$answer\" in *'\"allow_typing\":true'*'\"approve\":true'*'\"id\":\"k1\"'*) echo '{\"event\":\"say\",\"text\":\"ok\"}' ;; esac\n"
+                                     "echo '{\"event\":\"ended\",\"outcome\":\"done\",\"message\":\"\"}'\n"),
+                   .brainUrl = {},
+                   .token = {}},
+                  u"hi"_s);
+        QVERIFY(asked.wait(5000));
+        QCOMPARE(asked.first(), (QVariantList{u"k1"_s, u"press return"_s, true}));
+        run.answerConfirm(u"k1"_s, true, true);
+        QVERIFY(ended.wait(5000));
+        QCOMPARE(said.count(), 1);
     }
 
     void stopEndsAClientThatDoesNotAnswer()

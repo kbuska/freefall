@@ -43,6 +43,7 @@ add_executable(freefall-kde src/main.cpp src/app.cpp src/keystore.cpp)
 ecm_add_qml_module(freefall-kde URI ai.freefall.kde GENERATE_PLUGIN_SOURCE)
 ecm_target_qml_sources(freefall-kde SOURCES
     src/qml/Main.qml
+    src/qml/ConfirmCard.qml
     src/qml/ConsentCard.qml
     src/qml/MessageDelegate.qml
     src/qml/SettingsPage.qml

@@ -43,6 +43,25 @@ pub struct Args {
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
+    let a = parse_app_args(args)?;
+    // A terminal run cannot show a confirmation, and has no switch the user
+    // turned on for this: only a desktop app may ask for drive (`applink`).
+    // TODO(drive): on Windows, drive also waits until the drive fixes from
+    // the #55 review have run on a real Windows desktop: held keys left out of the modifier guard and released on Esc
+    // twice, takeover, a cut-short SendInput and exit (plan::Held,
+    // Input::release_all, Client's Drop); takeover firing while a batch runs
+    // (Client::poll_user before every command); drive points and keys
+    // refused outside the target in Private mode (keys::require_on_target).
+    // All are built and tested with fakes; none has run on Windows yet.
+    if a.mode == Mode::Drive {
+        return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
+    }
+    Ok(a)
+}
+
+/// [`parse_args`] for `applink`, where drive mode is allowed: the app that
+/// starts the client shows the confirmations and the Stop button.
+pub fn parse_app_args(args: &[String]) -> Result<Args, String> {
     let mut a = Args {
         brain: DEFAULT_BRAIN_URL.into(),
         text: None,
@@ -68,17 +87,6 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
-    }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
-    // twice, takeover, a cut-short SendInput and exit (plan::Held,
-    // Input::release_all, Client's Drop); takeover firing while a batch runs
-    // (Client::poll_user before every command); drive points and keys
-    // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
-    if a.mode == Mode::Drive {
-        return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
     }
     // Background acts only on a bound app, and only --private binds one: a full
     // screen session would answer every acting line with no_target_app (#1155).
@@ -384,6 +392,13 @@ fn wait_for_task<T: Transport>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_desktop_app_may_ask_for_drive() {
+        let args = ["--mode", "drive"].map(String::from);
+        assert!(parse_args(&args).unwrap_err().contains("drive mode"));
+        assert_eq!(parse_app_args(&args).unwrap().mode, Mode::Drive);
+    }
 
     #[test]
     fn log_lines_prefix_each_line_and_count_repeats() {

@@ -2,7 +2,7 @@
 
 A window and a tray icon for Freefall on Plasma 6. You type what you want,
 Freefall looks at your screen with the model you picked, and lists the steps
-it would take. **This version only plans: it never clicks or types.**
+it would take. Turn on **Click and type for me** and it does them.
 
 - **Models:** any OpenRouter model that reads images, or a model on this
   computer through Ollama, LM Studio or vLLM. A demo needs neither.
@@ -12,6 +12,21 @@ it would take. **This version only plans: it never clicks or types.**
   asks again when someone new is on the list.
 - **Stop:** the Stop button, the tray menu, or Meta+Shift+Esc.
 - **Open:** Ctrl+Alt+Space. Both shortcuts are in System Settings > Shortcuts.
+
+## Clicking and typing
+
+The switch is off every time Freefall starts. While it is on:
+
+- Freefall's window hides while it works, and comes back for a question and at
+  the end. **Meta+Shift+Esc stops it** at any time. Without a key for that,
+  the switch stays off.
+- Plasma asks once for the screen **and** for control of the mouse and
+  keyboard.
+- It asks before risky steps, and before it types or presses Return, because
+  it can't tell whether a field is a password field. **Allow Typing for This
+  Request** covers plain text until the request ends; Return still asks.
+- `open` starts apps from the application launcher, folders and web links.
+- On Wayland, using your own mouse does not interrupt it. Use the stop key.
 
 ## Install from source on Fedora KDE
 
@@ -38,14 +53,14 @@ To remove it: `xargs rm < clients/kde/build/install_manifest.txt`.
 2. Pick **OpenRouter** and paste your key, or **This computer** and a model.
    Ollama needs a model that reads images. For a graphics card with 8 GB,
    `ollama pull qwen3-vl:4b` (3.3 GB) fits.
-3. Ask for something on your screen. Accept the card, then pick the screen in
-   Plasma's own dialog. Turn on its option to allow this without asking next
-   time.
+3. With **Click and type for me** off, ask for something on your screen.
+   Accept the card, then pick the screen in Plasma's own dialog. Turn on its
+   option to allow this without asking next time.
 
 ## Known limits
 
-- Freefall's own window is in the picture it sends. Keep it off what you are
-  asking about.
+- When it only plans, Freefall's own window is in the picture it sends. Keep it
+  off what you are asking about.
 - On Wayland, password manager windows are **not** hidden from the picture.
   Close them first.
 - Local models get a smaller screenshot (at most 1280 px wide), because a

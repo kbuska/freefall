@@ -28,7 +28,7 @@ Kirigami.ApplicationWindow {
         }
         function onStateChanged() {
             // The consent buttons had the focus and are gone now.
-            if (!root.app.askingConsent && root.active && root.pageStack.layers.depth === 1) {
+            if (!root.app.askingConsent && !root.app.confirming && root.active && root.pageStack.layers.depth === 1) {
                 field.forceActiveFocus();
             }
         }
@@ -73,7 +73,9 @@ Kirigami.ApplicationWindow {
                 visible: list.count === 0
                 icon.name: "ai.freefall.app"
                 text: i18n("What do you want to do?")
-                explanation: i18n("Freefall looks at your screen and lists the steps it would take. It doesn't click or type anything yet.")
+                explanation: root.app.acting
+                    ? i18n("Freefall looks at your screen, then clicks and types for you. Its window hides while it works.")
+                    : i18n("Freefall looks at your screen and lists the steps it would take. It doesn't click or type.")
             }
         }
 
@@ -87,12 +89,19 @@ Kirigami.ApplicationWindow {
                 app: root.app
             }
 
+            ConfirmCard {
+                Layout.fillWidth: true
+                Layout.margins: Kirigami.Units.largeSpacing
+                visible: root.app.confirming
+                app: root.app
+            }
+
             RowLayout {
                 Layout.fillWidth: true
                 Layout.leftMargin: Kirigami.Units.largeSpacing
                 Layout.rightMargin: Kirigami.Units.largeSpacing
                 Layout.topMargin: Kirigami.Units.smallSpacing
-                visible: root.app.busy && !root.app.askingConsent
+                visible: root.app.busy && !root.app.askingConsent && !root.app.confirming
                 spacing: Kirigami.Units.smallSpacing
 
                 Controls.BusyIndicator {
@@ -104,6 +113,34 @@ Kirigami.ApplicationWindow {
                     Layout.fillWidth: true
                     text: root.app.status
                     elide: Text.ElideRight
+                    color: Kirigami.Theme.disabledTextColor
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: Kirigami.Units.largeSpacing
+                Layout.rightMargin: Kirigami.Units.largeSpacing
+                Layout.topMargin: Kirigami.Units.smallSpacing
+                visible: root.app.provider !== App.Demo && !root.app.askingConsent && !root.app.confirming
+                spacing: Kirigami.Units.smallSpacing
+
+                Controls.Switch {
+                    id: act
+
+                    text: i18n("Click and type for me")
+                    enabled: root.app.canAct && !root.app.busy
+                    checked: root.app.acting
+                    onToggled: root.app.acting = checked
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    visible: root.app.acting || !root.app.canAct
+                    horizontalAlignment: Text.AlignRight
+                    wrapMode: Text.Wrap
+                    text: root.app.canAct
+                        ? i18n("Stop: %1", root.app.stopShortcut)
+                        : i18n("Needs a key for “Stop Freefall” in System Settings > Shortcuts")
                     color: Kirigami.Theme.disabledTextColor
                 }
             }

@@ -213,6 +213,7 @@ The app writes:
 |---|---|
 | `{"type":"request","text":"..."}` | first line: what the user asked (not an argument, because other users can read a command line) |
 | `{"type":"consent","accept":true}` | the answer to `waiting_for_consent` |
+| `{"type":"confirm","id":"...","approve":true,"allow_typing":false}` | the answer to a `confirm` event; `allow_typing` types plain text without asking for the rest of this request |
 | `{"type":"stop"}` | stop everything, like Esc twice; so does the end of stdin |
 
 The client writes:
@@ -223,9 +224,18 @@ The client writes:
 | `session` | `brain`, `provider`, `verified`, `recipients` (who gets the screen; empty: it stays on this computer) |
 | `state` | `state`: `waiting_for_consent`, `opening_screen`, `looking`, `thinking` |
 | `step` | `id`, `line` (the command, typed text included: show it, never log it), `ok`, `error` |
+| `confirm` | `id`, `summary` (the command and why it asks), `seconds` until no answer is a no, `typing` (plain text for a field nothing could read, maybe a password field) |
 | `say`, `note` | `text`: a reply for the user, a line of the session log |
 | `error` | `code`, `message` from the brain |
 | `ended` | always last: `outcome` (`done`, `stopped`, `declined`, `timed_out`, `failed`), `message` |
+
+`--mode drive` clicks and types for real, and only `app` takes it: a terminal
+run cannot show a confirmation. Pass it only while the user has turned that on
+in your app, and give them a stop that works while your window is hidden. In
+drive mode `open` starts an app from the desktop's menu entries, a folder or a
+link. A full screen session reads no app's fields, so typing and Return ask
+first. On Wayland nothing reports the user's own input, so moving the mouse
+does not interrupt Freefall there as it does on X11.
 
 The screen is opened only after the yes, so on Wayland the desktop's
 screen-share dialog comes second. The yes is kept in the same

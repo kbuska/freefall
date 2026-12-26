@@ -39,6 +39,8 @@ pub mod frames;
 pub mod input;
 pub mod keysyms;
 pub mod monitor;
+#[cfg(target_os = "linux")]
+pub mod open;
 pub mod pixels;
 pub mod portal;
 pub mod proc;
@@ -244,7 +246,12 @@ pub fn main() -> i32 {
     if let Some(width) = max_width {
         pixels::set_frame_width(width);
     }
-    let a = match runner::parse_args(&args) {
+    let parse = if app {
+        runner::parse_app_args
+    } else {
+        runner::parse_args
+    };
+    let a = match parse(&args) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
@@ -297,6 +304,7 @@ fn open_for_app(a: &Args) -> Result<Opened, String> {
             backends: fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0,
             target: FAKE_TARGET,
             user_events: Box::new(Vec::new),
+            opener: None,
         });
     }
     let real = real_backends(a.mode, a.private.as_deref(), false)?;
@@ -305,6 +313,10 @@ fn open_for_app(a: &Args) -> Result<Opened, String> {
         backends: real.backends,
         target: real.target.unwrap_or(FAKE_TARGET),
         user_events: user_monitor(monitor),
+        #[cfg(target_os = "linux")]
+        opener: Some(Box::new(open::open)),
+        #[cfg(not(target_os = "linux"))]
+        opener: None,
     })
 }
 
@@ -412,7 +424,7 @@ mod linux {
                 };
                 let capture = x11::X11Capture::new(x, target)?;
                 let input: Box<dyn Input> = if mode == Mode::Drive {
-                    Box::new(x11::XTestInput::new(x11::X11::connect()?)?)
+                    Box::new(input::Tracked::new(x11::XTestInput::new(x11::X11::connect()?)?))
                 } else {
                     Box::new(input::ElementsOnly)
                 };
@@ -456,7 +468,7 @@ mod linux {
                 let session = std::rc::Rc::new(session);
                 let capture = portal_dbus::PortalCapture::new(session.clone(), frames, target)?;
                 let input: Box<dyn Input> = if mode == Mode::Drive {
-                    Box::new(portal_dbus::RemoteInput::new(session))
+                    Box::new(input::Tracked::new(portal_dbus::RemoteInput::new(session)))
                 } else {
                     Box::new(input::ElementsOnly)
                 };

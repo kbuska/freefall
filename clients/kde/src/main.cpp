@@ -89,6 +89,14 @@ int main(int argc, char **argv)
     QObject::connect(&stopKey, &QAction::triggered, &app, &App::stop);
     KGlobalAccel::setGlobalShortcut(&open, QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_Space));
     KGlobalAccel::setGlobalShortcut(&stopKey, QKeySequence(Qt::META | Qt::SHIFT | Qt::Key_Escape));
+    // What is really bound: another program may hold the keys, or the user
+    // changed them. Without one, Freefall only plans.
+    const auto readStopKey = [&app, &stopKey] {
+        const auto keys = KGlobalAccel::self()->shortcut(&stopKey);
+        app.setStopShortcut(keys.isEmpty() ? QString() : keys.constFirst().toString(QKeySequence::NativeText));
+    };
+    QObject::connect(KGlobalAccel::self(), &KGlobalAccel::globalShortcutChanged, &app, readStopKey);
+    readStopKey();
 
     KStatusNotifierItem tray(u"freefall-kde"_s);
     tray.setTitle(i18n("Freefall"));
@@ -119,6 +127,7 @@ int main(int argc, char **argv)
     QObject::connect(&app, &App::showRequested, window, [window] {
         show(window);
     });
+    QObject::connect(&app, &App::hideRequested, window, &QWindow::hide);
     QObject::connect(&service, &KDBusService::activateRequested, window, [window] {
         show(window);
     });

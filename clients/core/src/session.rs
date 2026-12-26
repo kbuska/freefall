@@ -90,6 +90,11 @@ fn another_freefall(error: String) -> String {
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
+/// Opens an app, a folder or a link by the name in an `open` line. Returns
+/// what the brain reads in `observed` (`open`, `opened_app`), or an error
+/// such as `open_not_found`.
+pub type Opener = Box<dyn FnMut(&str) -> Result<Value, String>>;
+
 /// A key name as the planner reads it: Return or Space, under any alias.
 fn submit_key(key: &str) -> Option<&'static str> {
     match key {
@@ -97,6 +102,12 @@ fn submit_key(key: &str) -> Option<&'static str> {
         "space" | "spacebar" => Some("space"),
         _ => None,
     }
+}
+
+/// Typed text that stays in the field it starts in: no line break, Tab or
+/// other control character.
+pub fn plain_typing(line: &Line) -> bool {
+    matches!(line, Line::Type { text } if !text.chars().any(char::is_control))
 }
 
 /// Lines whose keys go into the focused field: typing, Return with any
@@ -192,6 +203,14 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    /// None: this client opens nothing.
+    opener: Option<Opener>,
+    /// The confirmation the user has not answered yet (`ConfirmPolicy::Ask`).
+    asking: Option<ConfirmRequest>,
+    /// The user allowed typing for this session although nothing can tell
+    /// whether the field with the focus is a password field (a full screen
+    /// session). Plain text only: Return and Tab still ask.
+    pub typing_allowed: bool,
     /// The last pixel click this client posted, with the frame it was in:
     /// a password field under it has focus for the `type` after it.
     clicked: Option<((i64, i64), Mapping)>,
@@ -229,6 +248,9 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            opener: None,
+            asking: None,
+            typing_allowed: false,
             clicked: None,
             secure_focus: false,
             log: Vec::new(),
@@ -477,6 +499,7 @@ impl<T: Transport> Client<T> {
                     // nothing stays held; the brain forgets its holds here too.
                     self.queue.clear();
                     self.wake = None;
+                    self.asking = None;
                     self.release_input();
                 }
                 self.labels.push(l.label.clone());
@@ -488,6 +511,10 @@ impl<T: Transport> Client<T> {
             BrainEvent::Commands(c) => {
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
+            }
+            BrainEvent::ConfirmRequest(r) if self.cfg.confirm == ConfirmPolicy::Ask && !self.stopped => {
+                self.answer_confirm(false)?; // one question at a time
+                self.asking = Some(r.clone());
             }
             BrainEvent::ConfirmRequest(r) => {
                 let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
@@ -528,6 +555,23 @@ impl<T: Transport> Client<T> {
             BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
         }
         Ok(())
+    }
+
+    /// The confirmation waiting for the user, if any.
+    pub fn asking(&self) -> Option<&ConfirmRequest> {
+        self.asking.as_ref()
+    }
+
+    /// The user's answer to `asking`. Nothing to answer: nothing is sent.
+    pub fn answer_confirm(&mut self, approved: bool) -> Result<(), String> {
+        let Some(r) = self.asking.take() else { return Ok(()) };
+        self.send(
+            ev::CONFIRM_REPLY,
+            &ConfirmReply {
+                confirm_id: r.confirm_id,
+                approved: approved && !self.stopped,
+            },
+        )
     }
 
     /// Run queued commands up to a `wait` that is not over, and send their
@@ -629,7 +673,8 @@ impl<T: Transport> Client<T> {
         // lands in a field this read never saw, so it needs one whatever the
         // focus (found in review).
         if c.confirmed != Some(true)
-            && (leaves_field_then_types(&line) || (into_focused_field(&line) && self.types_into_secure()))
+            && (leaves_field_then_types(&line)
+                || (into_focused_field(&line) && !self.may_type_unread(&line) && self.types_into_secure()))
         {
             return Err(privacy::SECURE_FIELD.into());
         }
@@ -670,13 +715,19 @@ impl<T: Transport> Client<T> {
         })
     }
 
+    /// Without a target nothing is read, so every field counts as a password
+    /// field; the user may allow plain typing for the session instead.
+    fn may_type_unread(&self, line: &Line) -> bool {
+        self.typing_allowed && self.binding().is_none() && plain_typing(line)
+    }
+
     /// Whether keys would land in a password field of the bound target: the
     /// last element line focused one, it has keyboard focus, or the last
     /// click landed in one. Reads roles, frames and focus only (no value).
     /// Fails closed: a read that fails (a timeout, a dead bus) or no frame
     /// to read it for counts as a password field. Without a target nothing
-    /// is read (no other app's tree): Background needs a target, and this
-    /// client refuses Drive, so it counts as one too.
+    /// is read (no other app's tree), so it counts as one too (full screen
+    /// Drive; `may_type_unread` is the user's way past that).
     fn types_into_secure(&mut self) -> bool {
         if self.secure_focus {
             return true;
@@ -732,6 +783,11 @@ impl<T: Transport> Client<T> {
         self.monitor = Some(monitor);
     }
 
+    /// What `open` lines use in Background and Drive mode.
+    pub fn set_opener(&mut self, opener: Opener) {
+        self.opener = Some(opener);
+    }
+
     /// Feed everything the user did since the last poll to the session.
     /// Returns the strongest decision (KillAll over Interrupt over Ignore).
     pub fn poll_user(&mut self) -> Result<Decision, String> {
@@ -751,9 +807,9 @@ impl<T: Transport> Client<T> {
     }
 
     /// `open "name"`: no input events. A session with a target app opens only
-    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
-    /// have no launcher yet, so acting says so instead of acknowledging it.
-    fn open(&self, name: &str) -> Result<Value, String> {
+    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; a client with
+    /// no launcher says so instead of acknowledging it.
+    fn open(&mut self, name: &str) -> Result<Value, String> {
         let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
         if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
             && app(name) != app(target)
@@ -763,7 +819,10 @@ impl<T: Transport> Client<T> {
         if self.cfg.mode == Mode::DryRun {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
         }
-        Err("bad_command: this client cannot open apps or folders yet".into())
+        match &mut self.opener {
+            Some(open) => open(name),
+            None => Err("bad_command: this client cannot open apps or folders yet".into()),
+        }
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
@@ -883,6 +942,9 @@ impl<T: Transport> Client<T> {
         };
         let released = self.release_input();
         self.wake = None;
+        if self.stopped {
+            self.answer_confirm(false)?;
+        }
         let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
         let at = self.now();
         self.finished.extend(cmd_ids.iter().map(|id| CommandResult {

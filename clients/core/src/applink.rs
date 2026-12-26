@@ -13,12 +13,17 @@
 //! ```text
 //! {"type":"request","text":"open the downloads folder"}
 //! {"type":"consent","accept":true}
+//! {"type":"confirm","id":"...","approve":true,"allow_typing":false}
 //! {"type":"stop"}
 //! ```
 //!
 //! Client to app (`event` names the kind, the full list is in
-//! `clients/README.md`): `hello`, `session`, `consent`, `state`, `step`,
+//! `clients/README.md`): `hello`, `session`, `state`, `step`, `confirm`,
 //! `say`, `note`, `error`, `ended`. `ended` is always the last line.
+//!
+//! `--mode drive` clicks and types for real. An app passes it only while the
+//! user has turned that on, and shows its Stop button or shortcut meanwhile.
+//! Each `confirm` is a question for the user; no answer is a no.
 //!
 //! Nothing on the screen is opened (on Wayland, not even the screen-share
 //! dialog) before the user accepted the recipients. The end of stdin is a
@@ -44,11 +49,12 @@ use crate::disclosure;
 use crate::fakes;
 use crate::lines;
 use crate::owner;
+use crate::privacy;
 use crate::privacy::{CaptureScope, TargetBinding};
-use crate::protocol::{BrainEvent, SessionCreated};
+use crate::protocol::{BrainEvent, Mode, SessionCreated};
 use crate::runner::{Args, REFUSED_REQUEST};
-use crate::safety::{UserEvent, UserEventKind};
-use crate::session::{Client, ClientConfig, UserMonitor};
+use crate::safety::{ConfirmPolicy, UserEvent, UserEventKind};
+use crate::session::{Client, ClientConfig, Opener, UserMonitor, plain_typing};
 use crate::transport::WsTransport;
 
 /// The version of this line protocol, in `hello`.
@@ -59,13 +65,28 @@ pub type Event = Value;
 
 const CONNECT: Duration = Duration::from_secs(5);
 const FRAME_EVERY: Duration = Duration::from_secs(1);
+/// While acting, the brain waits for a frame that shows what the last line did.
+const FRAME_EVERY_ACTING: Duration = Duration::from_millis(400);
 
 /// What the app sends.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Control {
-    Request { text: String },
-    Consent { accept: bool },
+    Request {
+        text: String,
+    },
+    Consent {
+        accept: bool,
+    },
+    /// The answer to a `confirm` event. `allow_typing`: for the rest of this
+    /// request, type plain text without asking although nothing can tell
+    /// whether the field is a password field.
+    Confirm {
+        id: String,
+        approve: bool,
+        #[serde(default)]
+        allow_typing: bool,
+    },
     Stop,
 }
 
@@ -103,6 +124,8 @@ pub struct Opened {
     pub target: TargetBinding,
     /// Stops the desktop provides next to the app's own Stop.
     pub user_events: UserMonitor,
+    /// Opens apps, folders and links in drive mode.
+    pub opener: Option<Opener>,
 }
 
 /// Read controls from `input` into `tx` until it ends. The end, or a line
@@ -126,6 +149,8 @@ pub fn read_controls(input: impl BufRead, tx: Sender<Control>) {
 struct Inbox {
     rx: Receiver<Control>,
     stopped: Cell<bool>,
+    /// The last answer to a confirmation: id, approve, allow_typing.
+    answer: RefCell<Option<(String, bool, bool)>>,
 }
 
 impl Inbox {
@@ -144,6 +169,11 @@ impl Inbox {
         while !self.stopped.get() {
             match self.rx.try_recv() {
                 Ok(Control::Stop) | Err(TryRecvError::Disconnected) => self.stopped.set(true),
+                Ok(Control::Confirm {
+                    id,
+                    approve,
+                    allow_typing,
+                }) => *self.answer.borrow_mut() = Some((id, approve, allow_typing)),
                 Ok(_) => {} // a second request or a late answer: this run has its own
                 Err(TryRecvError::Empty) => break,
             }
@@ -173,6 +203,7 @@ pub fn serve(
     let inbox = Rc::new(Inbox {
         rx,
         stopped: Cell::new(false),
+        answer: RefCell::default(),
     });
     emit(
         &out,
@@ -207,7 +238,11 @@ fn run(
 
     // First without a screen: the fake backends only fill in the session, and
     // no frame is sent. The brain says who receives what, and the user answers.
-    let (probe, created) = connect(client_name, a, fakes::backends(None).0, fakes_scope())?;
+    let ask_only = Args {
+        mode: Mode::DryRun,
+        ..a.clone()
+    };
+    let (probe, created) = connect(client_name, &ask_only, fakes::backends(None).0, fakes_scope())?;
     let recipients = recipients(a, &created);
     emit(
         out,
@@ -248,7 +283,10 @@ fn run(
         return Ok(end);
     }
     c.set_user_monitor(user_monitor(inbox.clone(), opened.user_events));
-    let outcome = work(&mut c, a, &text, out);
+    if let Some(opener) = opened.opener {
+        c.set_opener(opener);
+    }
+    let outcome = work(&mut c, a, &text, inbox, out);
     c.release_input();
     outcome
 }
@@ -266,6 +304,9 @@ fn connect(
     let mut cfg = ClientConfig::new(client_name);
     cfg.owner_token = owner::from_env(&a.brain);
     cfg.mode = a.mode;
+    // The app asked for drive because its user turned it on.
+    cfg.drive_consent = a.mode == Mode::Drive;
+    cfg.confirm = ConfirmPolicy::Ask;
     cfg.scope = scope;
     cfg.hide_password_managers = !a.show_password_managers;
     let mut c = Client::new(cfg, WsTransport::connect(&a.brain, CONNECT)?, backends);
@@ -329,6 +370,9 @@ struct Told {
     log: usize,
     /// The commands that came in and have no result yet.
     lines: HashMap<String, String>,
+    /// The last line was plain typing, held back because the field with the
+    /// focus could not be read. The brain asks about it next.
+    unread: bool,
 }
 
 impl Told {
@@ -336,7 +380,13 @@ impl Told {
         for r in &c.results[self.results..] {
             let line = self.lines.remove(&r.cmd_id).unwrap_or_default();
             // `say`, `done`, `wait` and notes plan no input: not a step to show.
-            let acts = lines::parse(&line).is_ok_and(|l| l.posts_input());
+            let parsed = lines::parse(&line);
+            let acts = parsed.as_ref().is_ok_and(|l| l.posts_input());
+            let held_back = r.error.as_deref() == Some(privacy::SECURE_FIELD);
+            self.unread = held_back && parsed.is_ok_and(|l| plain_typing(&l));
+            if held_back {
+                continue; // not a failed step: a question follows
+            }
             if acts || !r.ok {
                 emit(
                     out,
@@ -362,10 +412,89 @@ impl Told {
     }
 }
 
-fn work(c: &mut Client<WsTransport>, a: &Args, text: &str, out: &Out) -> Result<Outcome, String> {
-    let budget = Duration::from_secs(a.seconds);
+/// The brain asks about this line only because nothing names the focused
+/// field, and the line is plain typing. Its risk check found nothing: a
+/// risky line comes with another reason, or none.
+fn asks_about_unread_typing(summary: &str) -> bool {
+    summary
+        .strip_suffix(" (the focused element is unknown)")
+        .and_then(|line| lines::parse(line).ok())
+        .is_some_and(|line| plain_typing(&line))
+}
+
+/// Pass the pending confirmation to the app and its answer to the brain.
+/// Returns whether the user still has to answer.
+fn confirm(
+    c: &mut Client<WsTransport>,
+    q: &mut Question,
+    told: &Told,
+    inbox: &Inbox,
+    out: &Out,
+) -> Result<bool, String> {
+    let Some(r) = c.asking().cloned() else {
+        q.close(out);
+        return Ok(false);
+    };
+    let unread = asks_about_unread_typing(&r.summary);
+    if unread && c.typing_allowed {
+        c.answer_confirm(true)?;
+        return Ok(false);
+    }
+    if q.id.as_ref() != Some(&r.confirm_id) {
+        q.id = Some(r.confirm_id.clone());
+        q.until = Instant::now() + Duration::from_secs_f64(r.countdown_s.clamp(0.0, 600.0));
+        emit(
+            out,
+            json!({
+                "event": "confirm",
+                "id": r.confirm_id,
+                "summary": r.summary,
+                "seconds": r.countdown_s,
+                "typing": unread || told.unread,
+            }),
+        );
+    }
+    let answer = inbox.answer.take().filter(|(id, ..)| *id == r.confirm_id);
+    let (approve, allow_typing) = match answer {
+        Some((_, approve, allow)) => (approve, approve && allow),
+        None if Instant::now() >= q.until => (false, false),
+        None => return Ok(true),
+    };
+    if approve {
+        // What the question covered or changed on the screen is gone by now:
+        // the line must not run on a picture from before it.
+        c.capture_once()?;
+        c.typing_allowed |= allow_typing;
+    }
+    c.answer_confirm(approve)?;
+    q.close(out);
+    Ok(false)
+}
+
+/// The confirmation the app is showing.
+struct Question {
+    id: Option<String>,
+    until: Instant,
+}
+
+impl Question {
+    fn close(&mut self, out: &Out) {
+        if self.id.take().is_some() {
+            emit(out, json!({"event": "state", "state": "thinking"}));
+        }
+    }
+}
+
+fn work(c: &mut Client<WsTransport>, a: &Args, text: &str, inbox: &Inbox, out: &Out) -> Result<Outcome, String> {
+    let mut budget = Duration::from_secs(a.seconds);
     let start = Instant::now();
     let mut told = Told::default();
+    let mut question = Question { id: None, until: start };
+    let frame_every = if a.mode.posts_nothing() {
+        FRAME_EVERY
+    } else {
+        FRAME_EVERY_ACTING
+    };
     emit(out, json!({"event": "state", "state": "looking"}));
     c.capture_once()?;
     c.send_text(text)?;
@@ -380,6 +509,7 @@ fn work(c: &mut Client<WsTransport>, a: &Args, text: &str, out: &Out) -> Result<
         if c.stopped() {
             break Outcome::Stopped;
         }
+        let turn = Instant::now();
         let event = c.pump(left.min(Duration::from_millis(100)))?;
         if let Some(BrainEvent::Commands(batch)) = &event {
             let new = batch.cmds.iter().map(|w| (w.cmd_id.clone(), w.line.clone()));
@@ -402,7 +532,13 @@ fn work(c: &mut Client<WsTransport>, a: &Args, text: &str, out: &Out) -> Result<
             }
             _ => {}
         }
-        if last_frame.elapsed() >= FRAME_EVERY {
+        if confirm(c, &mut question, &told, inbox, out)? {
+            // The app's question is on the screen: no frame shows it, and the
+            // user's time is not the model's.
+            budget += turn.elapsed();
+            continue;
+        }
+        if last_frame.elapsed() >= frame_every {
             c.capture_once()?;
             last_frame = Instant::now();
         }
@@ -420,14 +556,19 @@ mod tests {
     use std::thread::JoinHandle;
     use tungstenite::Message;
 
+    /// What the stub brain got: frames per connection, confirmation answers.
+    type Seen = (Vec<usize>, Vec<bool>);
+
     /// A brain on a free loopback port. It answers each session with
-    /// `created` and each request with `replies`, and returns how many
-    /// frames each connection got.
-    fn brain(created: Value, replies: Vec<(&'static str, Value)>) -> (String, JoinHandle<Vec<usize>>) {
+    /// `created`, each request with `replies` and each confirmation with
+    /// `done`. It returns how many frames each connection got, and the
+    /// answers to its confirmations.
+    fn brain(created: Value, replies: Vec<(&'static str, Value)>) -> (String, JoinHandle<Seen>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("ws://{}/v1/session", listener.local_addr().unwrap());
         let handle = std::thread::spawn(move || {
-            let mut frames = Vec::new();
+            let (mut frames, mut answers) = (Vec::new(), Vec::new());
+            let done = done().1;
             for stream in listener.incoming() {
                 let stream = stream.unwrap();
                 stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -445,6 +586,10 @@ mod tests {
                     let v: Value = serde_json::from_str(&text).unwrap();
                     let send: Vec<(&str, &Value)> = match v["type"].as_str().unwrap() {
                         ev::SESSION_CREATE => vec![(ev::SESSION_CREATED, &created)],
+                        ev::CONFIRM_REPLY => {
+                            answers.push(v["data"]["approved"].as_bool().unwrap());
+                            vec![(ev::TASK_UPDATED, &done)]
+                        }
                         ev::INPUT_TEXT_APPEND => replies.iter().map(|(k, v)| (*k, v)).collect(),
                         _ => Vec::new(),
                     };
@@ -456,7 +601,7 @@ mod tests {
                     }
                 }
             }
-            frames
+            (frames, answers)
         });
         (url, handle)
     }
@@ -474,6 +619,7 @@ mod tests {
         outcome: Outcome,
         events: Vec<Value>,
         frames: Vec<usize>,
+        answers: Vec<bool>,
         opened: bool,
     }
 
@@ -514,6 +660,7 @@ mod tests {
                     backends: fakes::backends(None).0,
                     target: FAKE_TARGET,
                     user_events: Box::new(Vec::new),
+                    opener: None,
                 })
             },
         );
@@ -522,10 +669,12 @@ mod tests {
         let addr = url.trim_start_matches("ws://").trim_end_matches("/v1/session");
         drop(std::net::TcpStream::connect(addr).unwrap());
         let events = events.borrow().clone();
+        let (frames, answers) = stub.join().unwrap();
         Served {
             outcome,
             events,
-            frames: stub.join().unwrap(),
+            frames,
+            answers,
             opened: opened.get(),
         }
     }
@@ -621,11 +770,58 @@ mod tests {
     }
 
     #[test]
+    fn a_confirmation_waits_for_the_user_and_silence_is_a_no() {
+        let ask = |seconds: f64| {
+            let q =
+                json!({"confirm_id": "k1", "cmd_id": "c1", "summary": "press return (send)", "countdown_s": seconds});
+            (ev::CONFIRM_REQUEST, q)
+        };
+        let file = consent_file("confirm");
+        let run = |seconds: f64, answer: &[&str]| {
+            let controls = [&[REQUEST, YES], answer].concat();
+            served(vec![ask(seconds)], &controls, Some(file.clone()), true)
+        };
+        let yes = run(60.0, &[r#"{"type":"confirm","id":"k1","approve":true}"#]);
+        assert_eq!((yes.outcome.clone(), &yes.answers[..]), (Outcome::Done, &[true][..]));
+        let asked = yes.named("confirm")[0];
+        assert_eq!(asked["summary"], "press return (send)");
+        assert_eq!(asked["typing"], false);
+        assert_eq!(yes.frames[1], 2, "a new picture goes out before the yes");
+
+        let no = run(60.0, &[r#"{"type":"confirm","id":"k1","approve":false}"#]);
+        assert_eq!(no.answers, [false]);
+        let late = run(0.2, &[r#"{"type":"confirm","id":"other","approve":true}"#]);
+        assert_eq!(late.answers, [false], "an answer to another question is none");
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn typing_allowed_for_the_request_covers_plain_typing_only() {
+        let ask = |id: &str, summary: &str| {
+            let q = json!({"confirm_id": id, "cmd_id": "c1", "summary": summary, "countdown_s": 0.3});
+            (ev::CONFIRM_REQUEST, q)
+        };
+        let unknown = "(the focused element is unknown)";
+        let file = consent_file("typing");
+        // The stub ends the task at the first answer, so each run asks once.
+        let asked = |summary: &str| {
+            let s = served(vec![ask("k1", summary)], &[REQUEST, YES], Some(file.clone()), true);
+            s.named("confirm")[0]["typing"].as_bool().unwrap()
+        };
+        assert!(asked(&format!("type \"two words\" {unknown}")));
+        assert!(!asked(&format!("press return {unknown}")));
+        assert!(!asked(&format!("type \"a\\nb\" {unknown}")));
+        assert!(!asked("type \"two words\""), "a risky line");
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
     fn a_stop_while_the_brain_works_reaches_the_session_as_esc_twice() {
         let (tx, rx) = channel();
         let inbox = Rc::new(Inbox {
             rx,
             stopped: Cell::new(false),
+            answer: RefCell::default(),
         });
         let mut monitor = user_monitor(inbox, Box::new(Vec::new));
         assert!(monitor().is_empty());

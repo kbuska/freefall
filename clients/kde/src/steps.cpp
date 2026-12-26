@@ -56,6 +56,23 @@ QString describeStep(const QString &line)
     return text;
 }
 
+QString describeQuestion(const QString &summary)
+{
+    // `press space (button "Delete selected")`; typed text may hold brackets.
+    const bool hasText = summary.startsWith(QLatin1String("type ")) || summary.startsWith(QLatin1String("open "));
+    const auto end = hasText ? summary.indexOf(QLatin1String("\" (")) + 1 : summary.indexOf(QLatin1String(" ("));
+    if (end <= 0 || !summary.endsWith(u')')) {
+        return describeStep(summary);
+    }
+    QString reason = summary.sliced(end).trimmed().sliced(1);
+    reason.chop(1);
+    reason.remove(QStringLiteral("always asks: "));
+    if (reason == QLatin1String("the focused element is unknown")) {
+        reason = i18n("Freefall can't tell what has the focus");
+    }
+    return i18nc("a step, and why Freefall asks first", "%1 (%2)", describeStep(summary.first(end)), reason);
+}
+
 QString describeStepError(const QString &error)
 {
     if (error == QLatin1String("no_frame_mapping")) {
@@ -63,6 +80,15 @@ QString describeStepError(const QString &error)
     }
     if (error.contains(QLatin1String("stopped by the user")) || error.contains(QLatin1String("interrupted by the user"))) {
         return i18n("you stopped it");
+    }
+    if (error == QLatin1String("open_not_found")) {
+        return i18n("no app or folder has that name");
+    }
+    if (error.startsWith(QLatin1String("denied"))) {
+        return i18n("not allowed");
+    }
+    if (error == QLatin1String("stale_target")) {
+        return i18n("the screen changed before this step");
     }
     return error;
 }

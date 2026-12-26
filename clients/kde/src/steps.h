@@ -6,5 +6,8 @@
 /// A line this does not know is shown as it is.
 QString describeStep(const QString &line);
 
+/// The question of a `confirm` event: its command in words, with the reason.
+QString describeQuestion(const QString &summary);
+
 /// Why a step was refused, from the client's error code.
 QString describeStepError(const QString &error);

@@ -1354,3 +1354,79 @@ fn dry_run_types_nothing_so_it_is_never_refused() {
     assert_eq!(r[0]["observed"]["via"], json!("dry-run"));
     assert!(h.posted.borrow().is_empty());
 }
+
+/// A full screen Drive session, as a desktop app runs it: the user answers.
+fn full_screen_drive() -> (Client<MemTransport>, Brain, FakeHandles) {
+    let (mut c, mut brain, h) = session_with(Mode::Drive, false, |cfg| {
+        cfg.drive_consent = true;
+        cfg.confirm = ConfirmPolicy::Ask;
+    });
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    (c, brain, h)
+}
+
+#[test]
+fn full_screen_drive_types_unread_only_when_the_user_allowed_it() {
+    let (mut c, mut brain, h) = full_screen_drive();
+    let line = |line: &str| json!([{"cmd_id": "c1", "line": line, "frame_seq": 1, "mode": "drive"}]);
+    let r = command(&mut brain, &mut c, line("click 10 10"));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    let clicked = h.posted.borrow().len();
+    let r = command(&mut brain, &mut c, line("type \"report\""));
+    assert_eq!(r[0]["error"], json!("secure_field"), "nothing can read the field");
+    assert_eq!(h.posted.borrow().len(), clicked);
+
+    c.typing_allowed = true;
+    let r = command(&mut brain, &mut c, line("type \"report\""));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    for asks in ["press return", "type \"a\\tb\"", "type \"a\\n\"", "press space"] {
+        let r = command(&mut brain, &mut c, line(asks));
+        assert_eq!(r[0]["error"], json!("secure_field"), "{asks}");
+    }
+}
+
+#[test]
+fn a_question_stays_open_until_the_user_answers_or_stops() {
+    let ask = json!({"confirm_id": "k1", "cmd_id": "c1", "summary": "press return (send)", "countdown_s": 60});
+    let (mut c, mut brain, _) = full_screen_drive();
+    brain.say("confirm.request", ask.clone());
+    c.pump(T).unwrap();
+    assert_eq!(c.asking().unwrap().confirm_id, "k1");
+    assert!(brain.idle(), "no answer yet");
+    c.answer_confirm(true).unwrap();
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k1", "approved": true})
+    );
+    c.answer_confirm(true).unwrap();
+    assert!(brain.idle(), "answered once");
+
+    brain.say("confirm.request", ask);
+    c.pump(T).unwrap();
+    for t in [1.0, 1.1] {
+        let kind = UserEventKind::KeyDown { escape: true };
+        c.on_user_event(UserEvent { kind, tag: 0, t }).unwrap();
+    }
+    assert!(c.stopped() && c.asking().is_none());
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k1", "approved": false})
+    );
+}
+
+#[test]
+fn a_client_with_a_launcher_opens_what_the_line_names() {
+    let (mut c, mut brain, _) = full_screen_drive();
+    c.set_opener(Box::new(|name| match name {
+        "Dolphin" => Ok(json!({"open": "app", "opened_app": "Dolphin"})),
+        _ => Err("open_not_found".into()),
+    }));
+    let open =
+        |name: &str| json!([{"cmd_id": "c1", "line": format!("open \"{name}\""), "frame_seq": 1, "mode": "drive"}]);
+    let r = command(&mut brain, &mut c, open("Dolphin"));
+    assert_eq!(r[0]["observed"]["opened_app"], json!("Dolphin"));
+    let r = command(&mut brain, &mut c, open("Nothing"));
+    assert_eq!(r[0]["error"], json!("open_not_found"));
+}

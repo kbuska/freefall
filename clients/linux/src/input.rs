@@ -8,7 +8,7 @@
 
 use freefall_client_core::backend::Input;
 use freefall_client_core::lines::Button;
-use freefall_client_core::plan::PlannedEvent;
+use freefall_client_core::plan::{Held, PlannedEvent};
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
 
@@ -79,6 +79,96 @@ pub fn ops(events: &[PlannedEvent]) -> Result<Vec<Op>, String> {
 }
 
 pub const BACKGROUND_REFUSAL: &str = "bad_command: background mode on Linux acts on elements only (press #N, type #N, focus #N); pointer and keys need drive mode";
+
+/// Where drive input goes: XTest or the RemoteDesktop portal.
+pub trait Poster {
+    fn name(&self) -> &'static str;
+    /// May the events go out now? `held`: what the agent itself holds down.
+    fn ready(&self, _held: &Held) -> Result<(), String> {
+        Ok(())
+    }
+    fn post_op(&mut self, op: &Op) -> Result<(), String>;
+    /// After a batch of operations.
+    fn flush(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Drive input over a [`Poster`] that knows what it holds down, so a stop,
+/// a failed post or the end of the run never leaves a key or button pressed.
+pub struct Tracked<P> {
+    poster: P,
+    held: Held,
+}
+
+impl<P: Poster> Tracked<P> {
+    pub fn new(poster: P) -> Self {
+        Tracked {
+            poster,
+            held: Held::default(),
+        }
+    }
+
+    fn send(&mut self, events: &[PlannedEvent]) -> Result<(), String> {
+        for event in events {
+            // Counted before it goes out: a press that failed half way may
+            // still be down, and letting go of a key that is up is harmless.
+            if matches!(event, PlannedEvent::KeyDown { .. } | PlannedEvent::MouseDown { .. }) {
+                self.held.apply(event);
+            }
+            for op in ops(std::slice::from_ref(event))? {
+                self.poster.post_op(&op)?;
+            }
+            self.held.apply(event);
+        }
+        self.poster.flush()
+    }
+
+    fn release(&mut self, events: Vec<PlannedEvent>) -> Result<Vec<String>, String> {
+        let names = self.held.names();
+        // Each on its own: one that fails must not keep the others down.
+        let failed = events
+            .iter()
+            .filter_map(|e| self.send(std::slice::from_ref(e)).err())
+            .last();
+        match failed {
+            Some(err) => Err(err),
+            None => {
+                self.held.clear();
+                Ok(names)
+            }
+        }
+    }
+}
+
+impl<P: Poster> Input for Tracked<P> {
+    fn name(&self) -> &'static str {
+        self.poster.name()
+    }
+    fn post(
+        &mut self,
+        events: &[PlannedEvent],
+        mode: Mode,
+        target: Option<TargetBinding>,
+    ) -> Result<&'static str, String> {
+        if mode != Mode::Drive {
+            return ElementsOnly.post(events, mode, target);
+        }
+        self.poster.ready(&self.held)?;
+        ops(events)?; // a bad event stops the line before any of it goes out
+        self.send(events)?;
+        Ok("hid-events")
+    }
+    fn held(&self) -> Vec<String> {
+        self.held.names()
+    }
+    fn release_all(&mut self) -> Result<Vec<String>, String> {
+        self.release(self.held.release_events())
+    }
+    fn let_go(&mut self) -> Result<Vec<String>, String> {
+        self.release(self.held.let_go_events())
+    }
+}
 
 /// Background and dry-run input: posts nothing. Drive mode gets a real backend.
 pub struct ElementsOnly;
@@ -183,6 +273,64 @@ mod tests {
         );
         assert!(ops(&[PlannedEvent::KeyDown { key: "hyper".into() }]).is_err());
         assert!(ops(&[PlannedEvent::Unicode { text: "\u{7}".into() }]).is_err());
+    }
+
+    /// Records what goes out, and fails on operation number `fail_at`.
+    #[derive(Default)]
+    struct Recorder {
+        ops: Vec<Op>,
+        fail_at: Option<usize>,
+    }
+
+    impl Poster for Recorder {
+        fn name(&self) -> &'static str {
+            "recorder"
+        }
+        fn post_op(&mut self, op: &Op) -> Result<(), String> {
+            if self.fail_at == Some(self.ops.len()) {
+                self.fail_at = None;
+                return Err("gone".into());
+            }
+            self.ops.push(op.clone());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_held_key_and_a_half_posted_click_are_let_go() {
+        let shift = keysyms::keysym("shift").unwrap();
+        let mut t = Tracked::new(Recorder::default());
+        t.post(&[PlannedEvent::KeyDown { key: "shift".into() }], Mode::Drive, None)
+            .unwrap();
+        assert_eq!(t.held(), ["shift"]);
+        assert_eq!(t.let_go().unwrap(), ["shift"]);
+        assert_eq!(
+            t.poster.ops.last(),
+            Some(&Op::Key {
+                keysym: shift,
+                press: false
+            })
+        );
+        assert!(t.held().is_empty());
+
+        // The button went down and the connection failed on the way up.
+        let click = [
+            PlannedEvent::MouseMove { x: 5.0, y: 6.0 },
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::MouseUp { button: Button::Left },
+        ];
+        t.poster.fail_at = Some(t.poster.ops.len() + 2);
+        assert!(t.post(&click, Mode::Drive, None).is_err());
+        assert_eq!(t.held(), ["mouse_left"]);
+        assert_eq!(t.let_go().unwrap(), ["mouse_left"]);
+        assert_eq!(
+            t.poster.ops.last(),
+            Some(&Op::Button {
+                button: Button::Left,
+                press: false
+            })
+        );
+        assert!(t.post(&click, Mode::Background, None).is_err());
     }
 
     #[test]

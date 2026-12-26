@@ -18,6 +18,7 @@ public:
         QString token;
         bool fakeScreen = false;
         int maxWidth = 0; ///< 0: the client's default
+        bool act = false; ///< click and type for real, not only plan
     };
 
     explicit ClientRun(QObject *parent = nullptr);
@@ -25,6 +26,7 @@ public:
 
     void start(const Options &options, const QString &request);
     void answerConsent(bool accept);
+    void answerConfirm(const QString &id, bool approve, bool allowTyping);
     /// Asks the client to stop, and ends it when it does not answer (a
     /// screen-share dialog is open, say).
     void stop();
@@ -38,6 +40,9 @@ Q_SIGNALS:
     void session(const QStringList &recipients, const QString &provider);
     void stateChanged(const QString &state);
     void step(const QString &line, bool ok, const QString &error);
+    /// The user must answer before `summary` runs. `typing`: it types text
+    /// into a field that nothing could read, maybe a password field.
+    void confirmNeeded(const QString &id, const QString &summary, bool typing);
     void said(const QString &text);
     void note(const QString &text);
     void errorReported(const QString &message);
