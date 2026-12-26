@@ -163,8 +163,8 @@ QList<ModelList::Model> ModelList::openRouterModels(const QByteArray &json)
     for (const auto &row : rows) {
         const QJsonObject model = row.toObject();
         const QString id = model.value(QLatin1String("id")).toString();
-        if (id.isEmpty()) {
-            continue;
+        if (id.isEmpty() || id.endsWith(QLatin1String(":batch"))) {
+            continue; // a batch model answers later, not while the user waits
         }
         const QString spec = QLatin1String("openrouter:") + id;
         const QString name = model.value(QLatin1String("name")).toString();

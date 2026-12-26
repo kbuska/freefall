@@ -24,7 +24,8 @@ public:
     explicit ClientRun(QObject *parent = nullptr);
     ~ClientRun() override;
 
-    void start(const Options &options, const QString &request);
+    /// `request` as text, or as a recording (Recorder::rate) when it is spoken.
+    void start(const Options &options, const QString &request, const QByteArray &recording = {});
     void answerConsent(bool accept);
     void answerConfirm(const QString &id, bool approve, bool allowTyping);
     /// Asks the client to stop, and ends it when it does not answer (a
@@ -39,6 +40,8 @@ public:
 Q_SIGNALS:
     void session(const QStringList &recipients, const QString &provider);
     void stateChanged(const QString &state);
+    /// What the recording said.
+    void heard(const QString &text);
     void step(const QString &line, bool ok, const QString &error);
     /// The user must answer before `summary` runs. `typing`: it types text
     /// into a field that nothing could read, maybe a password field.

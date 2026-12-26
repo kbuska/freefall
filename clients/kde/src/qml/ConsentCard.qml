@@ -20,14 +20,16 @@ Kirigami.AbstractCard {
             Layout.fillWidth: true
             level: 3
             wrapMode: Text.Wrap
-            text: card.local ? i18n("Let Freefall look at your screen?") : i18n("Send your screen to %1?", card.app.recipients.join(", "))
+            text: card.local ? i18n("Let Freefall look at your screen?")
+                : card.app.voice === App.VoiceOpenRouter ? i18n("Send your screen and your voice to %1?", card.app.recipients.join(", "))
+                : i18n("Send your screen to %1?", card.app.recipients.join(", "))
         }
         Controls.Label {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             text: card.local
-                ? i18n("While a request runs, the model on this computer gets pictures of your whole screen and the text you type here. Nothing leaves your computer.")
-                : i18n("While a request runs, Freefall sends pictures of your whole screen and the text you type here. Close anything you don't want to share, such as a password manager.")
+                ? i18n("While a request runs, the model on this computer gets pictures of your whole screen and what you type or say to it. Nothing leaves your computer.")
+                : i18n("While a request runs, Freefall sends pictures of your whole screen and what you type or say to it. Close anything you don't want to share, such as a password manager.")
         }
         RowLayout {
             Layout.alignment: Qt.AlignRight

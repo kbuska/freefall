@@ -9,6 +9,9 @@
 namespace
 {
 const QString openRouterKey = QStringLiteral("OPENROUTER_API_KEY");
+const QString hostedSpeech = QStringLiteral("openrouter:openai/whisper-large-v3-turbo");
+const QString defaultSpeechModel = QStringLiteral("whisper:small");
+constexpr int shortestTalkMs = 300; // less is a tap, not words
 constexpr int hideMs = 400; // for the window to be gone and the one below to have the focus
 constexpr int localMaxWidth = 1280; // a local model reads a smaller screenshot much sooner
 
@@ -29,6 +32,19 @@ QString providerName(App::Provider provider)
     }
     return QStringLiteral("demo");
 }
+
+QString voiceName(App::Voice voice)
+{
+    switch (voice) {
+    case App::VoiceOpenRouter:
+        return QStringLiteral("openrouter");
+    case App::VoiceLocal:
+        return QStringLiteral("local");
+    case App::VoiceOff:
+        break;
+    }
+    return QStringLiteral("off");
+}
 }
 
 App::App(const QString &brain, const QString &client, KSharedConfig::Ptr config, QObject *parent)
@@ -37,6 +53,7 @@ App::App(const QString &brain, const QString &client, KSharedConfig::Ptr config,
     , m_config(std::move(config))
     , m_engine(brain)
     , m_models(brain)
+    , m_speechModel(brain)
 {
     const QString saved = group(m_config).readEntry("Provider", QString());
     for (const Provider provider : {OpenRouter, Local, Demo}) {
@@ -44,6 +61,25 @@ App::App(const QString &brain, const QString &client, KSharedConfig::Ptr config,
             m_provider = provider;
         }
     }
+
+    const QString savedVoice = group(m_config).readEntry("Voice", QString());
+    for (const Voice voice : {VoiceOff, VoiceOpenRouter, VoiceLocal}) {
+        if (savedVoice == voiceName(voice)) {
+            m_voice = voice;
+        }
+    }
+    m_voiceModel = group(m_config).readEntry("SpeechModel", defaultSpeechModel);
+    m_speechModel.setSpec(m_voiceModel);
+
+    connect(this, &App::listeningChanged, this, &App::signChanged);
+    connect(this, &App::stateChanged, this, &App::signChanged);
+    connect(&m_recorder, &Recorder::levelChanged, this, &App::levelChanged);
+    connect(&m_recorder, &Recorder::full, this, &App::stopTalking);
+    connect(&m_recorder, &Recorder::failed, this, [this](const QString &why) {
+        Q_EMIT listeningChanged();
+        m_messages.add(Messages::Error, why);
+        Q_EMIT showRequested();
+    });
 
     connect(&m_engine, &Engine::ready, this, &App::startRun);
     connect(&m_engine, &Engine::failed, this, &App::refuse);
@@ -66,9 +102,14 @@ App::App(const QString &brain, const QString &client, KSharedConfig::Ptr config,
             }
         } else if (state == QLatin1String("looking")) {
             setState(State::Looking);
+        } else if (state == QLatin1String("transcribing")) {
+            setState(State::Transcribing);
         } else if (state == QLatin1String("thinking")) {
             setState(State::Thinking);
         }
+    });
+    connect(&m_run, &ClientRun::heard, this, [this](const QString &text) {
+        m_messages.add(Messages::Request, text);
     });
     connect(&m_run, &ClientRun::step, this, [this](const QString &line, bool ok, const QString &error) {
         m_planned = m_planned || ok;
@@ -122,7 +163,7 @@ void App::setProvider(Provider provider)
     m_provider = provider;
     auto settings = group(m_config);
     settings.writeEntry("Provider", providerName(provider));
-    settings.sync();
+    m_config->sync();
     m_keyMessage.clear();
     Q_EMIT keyChanged();
     Q_EMIT choiceChanged();
@@ -161,6 +202,129 @@ void App::setStopShortcut(const QString &keys)
     }
 }
 
+App::Voice App::voice() const
+{
+    return m_voice;
+}
+
+void App::setVoice(Voice voice)
+{
+    if (voice != m_voice) {
+        m_voice = voice;
+        auto settings = group(m_config);
+        settings.writeEntry("Voice", voiceName(voice));
+        m_config->sync();
+        Q_EMIT voiceChanged();
+    }
+}
+
+QString App::voiceModel() const
+{
+    return m_voiceModel;
+}
+
+void App::setVoiceModel(const QString &spec)
+{
+    if (spec != m_voiceModel) {
+        m_voiceModel = spec;
+        auto settings = group(m_config);
+        settings.writeEntry("SpeechModel", spec);
+        m_config->sync();
+        m_speechModel.setSpec(spec);
+        Q_EMIT voiceChanged();
+    }
+}
+
+SpeechModel *App::speechModel()
+{
+    return &m_speechModel;
+}
+
+QString App::talkShortcut() const
+{
+    return m_talkShortcut;
+}
+
+void App::setTalkShortcut(const QString &keys)
+{
+    if (keys != m_talkShortcut) {
+        m_talkShortcut = keys;
+        Q_EMIT voiceChanged();
+    }
+}
+
+bool App::listening() const
+{
+    return m_recorder.isRecording();
+}
+
+qreal App::level() const
+{
+    return m_recorder.level();
+}
+
+QString App::signText() const
+{
+    if (listening()) {
+        return i18n("Listening… let go when you're done");
+    }
+    // Gone before the client looks at the screen.
+    const bool starting = m_state == State::Unlocking || m_state == State::Starting;
+    return starting && !m_recording.isEmpty() ? i18n("Got it, one moment…") : QString();
+}
+
+void App::startTalking()
+{
+    if (busy() || listening()) {
+        return;
+    }
+    if (m_voice == VoiceOff) {
+        needSetting(i18n("Choose how Freefall turns your voice into text in the settings, then try again."));
+    } else if (m_voice == VoiceOpenRouter && !keySaved() && !m_keys.inMemory(openRouterKey)) {
+        needSetting(i18n("Voice through OpenRouter needs your OpenRouter key. Add it in the settings, then try again."));
+    } else if (m_voice == VoiceLocal && !m_speechModel.ready()) {
+        needSetting(i18n("Download the speech model in the settings, then try again."));
+    } else {
+        const QString why = m_recorder.start();
+        if (why.isEmpty()) {
+            Q_EMIT listeningChanged();
+            return;
+        }
+        refuse(why);
+    }
+    Q_EMIT showRequested();
+}
+
+void App::stopTalking()
+{
+    if (!listening()) {
+        return;
+    }
+    const QByteArray recording = m_recorder.stop();
+    Q_EMIT listeningChanged();
+    if (recording.size() < qsizetype(Recorder::rate) * 2 * shortestTalkMs / 1000) {
+        m_messages.add(Messages::Note, i18n("Nothing was recorded. Hold the key or the button while you talk."));
+        return;
+    }
+    if (!acting()) {
+        Q_EMIT showRequested(); // the plan appears in the window
+    }
+    begin({}, recording);
+}
+
+QString App::speechSpec(bool hasKey) const
+{
+    switch (m_voice) {
+    case VoiceOpenRouter:
+        return hasKey ? hostedSpeech : QStringLiteral("off");
+    case VoiceLocal:
+        return m_voiceModel;
+    case VoiceOff:
+        break;
+    }
+    return QStringLiteral("off");
+}
+
 QString App::model() const
 {
     switch (m_provider) {
@@ -190,7 +354,7 @@ void App::chooseModel(const QString &spec)
     }
     auto settings = group(m_config);
     settings.writeEntry(m_provider == Local ? "LocalModel" : "OpenRouterModel", spec);
-    settings.sync();
+    m_config->sync();
     Q_EMIT choiceChanged();
 }
 
@@ -233,7 +397,7 @@ void App::saveKey(const QString &key)
     m_keys.write(openRouterKey, trimmed, [this](bool kept) {
         auto settings = group(m_config);
         settings.writeEntry("OpenRouterKeySaved", kept);
-        settings.sync();
+        m_config->sync();
         m_keyMessage = kept ? i18n("Saved in KWallet.") : i18n("KWallet is not available, so Freefall keeps this key only until you quit.");
         Q_EMIT keyChanged();
     });
@@ -245,7 +409,7 @@ void App::removeKey()
         auto settings = group(m_config);
         if (removed) {
             settings.writeEntry("OpenRouterKeySaved", false);
-            settings.sync();
+            m_config->sync();
         }
         m_keyMessage = removed ? i18n("Removed from KWallet.") : i18n("KWallet did not open, so the key is still there.");
         Q_EMIT keyChanged();
@@ -292,6 +456,8 @@ QString App::status() const
         return i18n("Asking the desktop for your screen…");
     case State::Looking:
         return i18n("Looking at your screen…");
+    case State::Transcribing:
+        return i18n("Turning your words into text…");
     case State::Thinking:
         return m_runActs ? i18n("Working…") : i18n("Working out the steps…");
     case State::Confirm:
@@ -318,33 +484,40 @@ void App::setState(State state)
 void App::send(const QString &request)
 {
     const QString text = request.trimmed();
-    if (text.isEmpty() || busy()) {
+    if (text.isEmpty() || busy() || listening()) {
         return;
     }
+    m_messages.add(Messages::Request, text);
+    begin(text, {});
+}
+
+void App::begin(const QString &text, const QByteArray &recording)
+{
     m_request = text;
+    m_recording = recording;
     m_lastError.clear();
     m_planned = false;
     m_answered = false;
-    m_messages.add(Messages::Request, text);
-    if (m_provider == OpenRouter) {
-        const auto start = [this, text](const QString &key) {
-            if (m_state != State::Unlocking || m_request != text) {
+    const bool haveKey = keySaved() || m_keys.inMemory(openRouterKey);
+    if (m_provider == Local && model().isEmpty()) {
+        needSetting(i18n("Choose a local model in the settings, then ask again."));
+    } else if (m_provider == OpenRouter || (m_voice == VoiceOpenRouter && haveKey)) {
+        const auto start = [this, request = ++m_requests](const QString &key) {
+            if (m_state != State::Unlocking || m_requests != request) {
                 return; // stopped while the wallet was asking
             }
-            if (key.isEmpty()) {
+            if (key.isEmpty() && (m_provider == OpenRouter || !m_recording.isEmpty())) {
                 needSetting(i18n("Add your OpenRouter key in the settings, then ask again."));
             } else {
                 startEngine(key);
             }
         };
         setState(State::Unlocking);
-        if (keySaved() || m_keys.inMemory(openRouterKey)) {
+        if (haveKey) {
             m_keys.read(openRouterKey, start);
         } else {
             start({}); // no key anywhere: do not open the wallet to find out
         }
-    } else if (model().isEmpty()) {
-        needSetting(i18n("Choose a local model in the settings, then ask again."));
     } else {
         startEngine({});
     }
@@ -359,12 +532,12 @@ void App::needSetting(const QString &why)
 void App::startEngine(const QString &key)
 {
     setState(State::Starting);
-    m_engine.ensure({model(), key.isEmpty() ? QString() : openRouterKey, key});
+    m_engine.ensure({model(), key.isEmpty() ? QString() : openRouterKey, key, speechSpec(!key.isEmpty())});
 }
 
 void App::startRun()
 {
-    if (m_state != State::Starting || m_request.isEmpty()) {
+    if (m_state != State::Starting || (m_request.isEmpty() && m_recording.isEmpty())) {
         return;
     }
     ClientRun::Options options;
@@ -374,7 +547,8 @@ void App::startRun()
     options.fakeScreen = m_provider == Demo;
     options.act = m_runActs = acting();
     options.maxWidth = m_provider == Local ? localMaxWidth : 0;
-    m_run.start(options, std::exchange(m_request, {}));
+    m_run.start(options, std::exchange(m_request, {}), std::exchange(m_recording, {}));
+    Q_EMIT signChanged();
 }
 
 void App::answerConsent(bool accept)
@@ -401,6 +575,11 @@ void App::answerConfirm(bool approve, bool allowTyping)
 
 void App::stop()
 {
+    if (listening()) {
+        m_recorder.discard();
+        Q_EMIT listeningChanged();
+        return;
+    }
     if (m_state == State::Idle) {
         return;
     }
@@ -410,6 +589,7 @@ void App::stop()
         return;
     }
     m_request.clear();
+    m_recording.clear();
     m_engine.stop();
     runEnded(QStringLiteral("stopped"), {});
 }
@@ -417,6 +597,7 @@ void App::stop()
 void App::refuse(const QString &why)
 {
     m_request.clear();
+    m_recording.clear();
     m_messages.add(Messages::Error, why);
     setState(State::Idle);
 }

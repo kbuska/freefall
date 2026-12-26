@@ -44,7 +44,94 @@ Kirigami.ScrollablePage {
             ColumnLayout {
                 Layout.fillWidth: true
                 Layout.topMargin: Kirigami.Units.largeSpacing
-                visible: page.app.provider === App.OpenRouter
+                spacing: Kirigami.Units.smallSpacing
+
+                Kirigami.Heading {
+                    level: 4
+                    text: i18n("Voice")
+                }
+                Controls.ComboBox {
+                    id: voice
+
+                    Layout.fillWidth: true
+                    Accessible.name: i18n("Voice")
+                    textRole: "text"
+                    valueRole: "value"
+                    model: [
+                        { text: i18n("Off"), value: App.VoiceOff },
+                        { text: i18n("Whisper through OpenRouter"), value: App.VoiceOpenRouter },
+                        { text: i18n("Whisper on this computer"), value: App.VoiceLocal }
+                    ]
+                    Component.onCompleted: currentIndex = indexOfValue(page.app.voice)
+                    onActivated: page.app.voice = currentValue
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    visible: page.app.voice !== App.VoiceOff
+                    wrapMode: Text.Wrap
+                    color: Kirigami.Theme.disabledTextColor
+                    text: {
+                        const how = page.app.talkShortcut.length > 0
+                            ? i18nc("%1 is a key combination", "Hold %1 or the microphone button, talk, then let go.", page.app.talkShortcut)
+                            : i18n("Hold the microphone button, talk, then let go.");
+                        const where = page.app.voice === App.VoiceOpenRouter
+                            ? i18n("Each recording goes to OpenRouter.")
+                            : i18n("Recordings stay on this computer.");
+                        return how + " " + where;
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: page.app.voice === App.VoiceLocal
+
+                    Controls.ComboBox {
+                        Layout.fillWidth: true
+                        Accessible.name: i18n("Speech model")
+                        enabled: !page.app.speechModel.downloading
+                        textRole: "text"
+                        valueRole: "value"
+                        model: [
+                            { text: i18n("Small, faster (250 MB)"), value: "whisper:small" },
+                            { text: i18n("Large v3 turbo, more accurate (1.1 GB)"), value: "whisper:turbo" }
+                        ]
+                        Component.onCompleted: currentIndex = indexOfValue(page.app.voiceModel)
+                        onActivated: page.app.voiceModel = currentValue
+                    }
+                    Controls.Button {
+                        visible: !page.app.speechModel.ready && !page.app.speechModel.downloading
+                        icon.name: "download"
+                        text: i18n("Download")
+                        onClicked: page.app.speechModel.download()
+                    }
+                    Controls.Button {
+                        visible: page.app.speechModel.downloading
+                        text: i18n("Cancel")
+                        onClicked: page.app.speechModel.cancel()
+                    }
+                    Controls.Button {
+                        visible: page.app.speechModel.ready
+                        text: i18n("Remove")
+                        onClicked: page.app.speechModel.remove()
+                    }
+                }
+                Controls.ProgressBar {
+                    Layout.fillWidth: true
+                    visible: page.app.voice === App.VoiceLocal && page.app.speechModel.downloading
+                    value: page.app.speechModel.progress
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    visible: page.app.voice === App.VoiceLocal && text.length > 0
+                    wrapMode: Text.Wrap
+                    text: page.app.speechModel.problem
+                    color: Kirigami.Theme.negativeTextColor
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: Kirigami.Units.largeSpacing
+                visible: page.app.provider === App.OpenRouter || page.app.voice === App.VoiceOpenRouter
                 spacing: Kirigami.Units.smallSpacing
 
                 Kirigami.Heading {

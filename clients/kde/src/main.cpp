@@ -8,6 +8,7 @@
 #include <KLocalizedString>
 #include <KStatusNotifierItem>
 #include <KWindowSystem>
+#include <LayerShellQt/Window>
 
 #include <QAction>
 #include <QApplication>
@@ -16,6 +17,7 @@
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QScreen>
 
 using namespace Qt::StringLiterals;
 
@@ -32,6 +34,31 @@ void show(QQuickWindow *window)
     window->show();
     window->raise();
     KWindowSystem::activateWindow(window);
+}
+
+/// The listening sign: above all windows at the bottom of the screen, never
+/// in the way of a click or a key.
+void placeSign(QQuickWindow *sign)
+{
+    constexpr int margin = 80; // clear of a panel at the bottom
+    sign->setFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::ToolTip | Qt::WindowTransparentForInput | Qt::WindowDoesNotAcceptFocus);
+    if (KWindowSystem::isPlatformWayland()) {
+        auto *layer = LayerShellQt::Window::get(sign);
+        layer->setScope(u"freefall-listening"_s);
+        layer->setLayer(LayerShellQt::Window::LayerOverlay);
+        layer->setAnchors(LayerShellQt::Window::AnchorBottom);
+        layer->setMargins({0, 0, 0, margin});
+        layer->setExclusiveZone(-1); // measured from the screen's edge
+        layer->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
+        return;
+    }
+    const auto place = [sign] {
+        const QRect area = sign->screen()->geometry();
+        sign->setPosition(area.center().x() - sign->width() / 2, area.bottom() - margin - sign->height());
+    };
+    QObject::connect(sign, &QWindow::widthChanged, sign, place);
+    QObject::connect(sign, &QWindow::heightChanged, sign, place);
+    place();
 }
 }
 
@@ -67,10 +94,12 @@ int main(int argc, char **argv)
     engine.rootContext()->setContextObject(new KLocalizedQmlContext(&engine));
     engine.setInitialProperties({{u"app"_s, QVariant::fromValue(&app)}});
     engine.loadFromModule("ai.freefall.kde", "Main");
-    if (engine.rootObjects().isEmpty()) {
+    engine.loadFromModule("ai.freefall.kde", "ListeningSign");
+    if (engine.rootObjects().size() != 2) {
         return 1;
     }
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+    placeSign(qobject_cast<QQuickWindow *>(engine.rootObjects().constLast()));
 
     QAction open(i18n("Open Freefall"));
     open.setObjectName(u"open"_s);
@@ -89,14 +118,26 @@ int main(int argc, char **argv)
     QObject::connect(&stopKey, &QAction::triggered, &app, &App::stop);
     KGlobalAccel::setGlobalShortcut(&open, QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_Space));
     KGlobalAccel::setGlobalShortcut(&stopKey, QKeySequence(Qt::META | Qt::SHIFT | Qt::Key_Escape));
+    QAction talkKey(i18n("Talk to Freefall (hold)"));
+    talkKey.setObjectName(u"talk"_s);
+    QObject::connect(KGlobalAccel::self(), &KGlobalAccel::globalShortcutActiveChanged, &app, [&app, &talkKey](QAction *action, bool active) {
+        if (action == &talkKey) {
+            active ? app.startTalking() : app.stopTalking();
+        }
+    });
+    KGlobalAccel::setGlobalShortcut(&talkKey, QKeySequence(Qt::META | Qt::SHIFT | Qt::Key_Space));
     // What is really bound: another program may hold the keys, or the user
-    // changed them. Without one, Freefall only plans.
-    const auto readStopKey = [&app, &stopKey] {
-        const auto keys = KGlobalAccel::self()->shortcut(&stopKey);
-        app.setStopShortcut(keys.isEmpty() ? QString() : keys.constFirst().toString(QKeySequence::NativeText));
+    // changed them. Without a stop key, Freefall only plans.
+    const auto readKeys = [&app, &stopKey, &talkKey] {
+        const auto bound = [](QAction *action) {
+            const auto keys = KGlobalAccel::self()->shortcut(action);
+            return keys.isEmpty() ? QString() : keys.constFirst().toString(QKeySequence::NativeText);
+        };
+        app.setStopShortcut(bound(&stopKey));
+        app.setTalkShortcut(bound(&talkKey));
     };
-    QObject::connect(KGlobalAccel::self(), &KGlobalAccel::globalShortcutChanged, &app, readStopKey);
-    readStopKey();
+    QObject::connect(KGlobalAccel::self(), &KGlobalAccel::globalShortcutChanged, &app, readKeys);
+    readKeys();
 
     KStatusNotifierItem tray(u"freefall-kde"_s);
     tray.setTitle(i18n("Freefall"));

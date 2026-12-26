@@ -2,6 +2,8 @@
 #include "engine.h"
 #include "messages.h"
 #include "modellist.h"
+#include "recorder.h"
+#include "speechmodel.h"
 #include "steps.h"
 
 #include <QSignalSpy>
@@ -124,6 +126,58 @@ private Q_SLOTS:
         QCOMPARE(ended.count(), 1);
     }
 
+    void aRecordingGoesOutAsAudioAndComesBackAsWords()
+    {
+        QTemporaryDir dir;
+        ClientRun run;
+        QSignalSpy heard(&run, &ClientRun::heard);
+        QSignalSpy ended(&run, &ClientRun::ended);
+        run.start({.program = script(dir,
+                                     "read request\n"
+                                     "case \"$request\" in *text*) exit 1 ;; *'\"audio\":\"AQID\"'*) ;; *) exit 1 ;; esac\n"
+                                     "echo '{\"event\":\"heard\",\"text\":\"open downloads\"}'\n"
+                                     "echo '{\"event\":\"ended\",\"outcome\":\"done\",\"message\":\"\"}'\n"),
+                   .brainUrl = {},
+                   .token = {}},
+                  {},
+                  QByteArrayLiteral("\1\2\3"));
+        QVERIFY(ended.wait(5000));
+        QCOMPARE(ended.first().first().toString(), u"done"_s);
+        QCOMPARE(heard.first().first().toString(), u"open downloads"_s);
+    }
+
+    void theLevelFollowsTheVoice()
+    {
+        const auto tone = [](qint16 height) {
+            const QList<qint16> samples(480, height);
+            return Recorder::levelOf(QByteArray(reinterpret_cast<const char *>(samples.constData()), samples.size() * 2));
+        };
+        QCOMPARE(Recorder::levelOf({}), 0.0);
+        QCOMPARE(tone(0), 0.0);
+        QVERIFY(tone(100) > 0 && tone(100) < tone(5000) && tone(5000) < 1.0);
+    }
+
+    void aSpeechModelIsDownloadedAndCheckedByTheBrain()
+    {
+        QTemporaryDir dir;
+        SpeechModel model(script(dir,
+                                 "case \"$2 $3\" in\n"
+                                 "'status ') echo 'parakeet:v3 ready'; echo 'whisper:small missing' ;;\n"
+                                 "'install whisper:small') echo 'progress 0.50'; echo ready ;;\n"
+                                 "'remove whisper:small') echo 'error it is in use'; exit 1 ;;\n"
+                                 "*) exit 1 ;; esac\n"));
+        QSignalSpy changed(&model, &SpeechModel::changed);
+        model.setSpec(u"whisper:small"_s);
+        QTRY_VERIFY(changed.count() >= 3);
+        QVERIFY(!model.ready() && model.problem().isEmpty());
+        model.download();
+        QVERIFY(model.downloading());
+        QTRY_VERIFY(model.ready() && !model.downloading());
+        model.remove();
+        QTRY_COMPARE(model.problem(), u"it is in use"_s);
+        QVERIFY(model.ready());
+    }
+
     void aQuestionGoesOutWithItsAnswer()
     {
         QTemporaryDir dir;
@@ -173,7 +227,7 @@ private Q_SLOTS:
 
     void theRecommendedModelComesFirst()
     {
-        const auto models = ModelList::openRouterModels(R"({"models":[{"id":"a/b","name":"B"},{"id":"anthropic/claude-haiku-5.5","name":""},{"name":"no id"}]})");
+        const auto models = ModelList::openRouterModels(R"({"models":[{"id":"a/b","name":"B"},{"id":"anthropic/claude-haiku-5.5","name":""},{"name":"no id"},{"id":"a/b:batch","name":"B batch"}]})");
         QCOMPARE(models.size(), 2);
         QCOMPARE(models.first().spec, ModelList::recommendedOpenRouter());
         QCOMPARE(models.last().name, u"B"_s);

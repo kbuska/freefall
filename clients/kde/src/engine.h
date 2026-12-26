@@ -6,7 +6,7 @@
 #include <QUrl>
 
 /// The brain this app starts: `freefall serve` on a free loopback port, with
-/// one model and that model's key. It ends with the app (its stdin closes),
+/// one model, one speech-to-text and one key. It ends with the app (its stdin closes),
 /// and a fresh token proves to the client that it is ours (owner.rs).
 class Engine : public QObject
 {
@@ -17,6 +17,7 @@ public:
         QString spec; ///< e.g. "openrouter:anthropic/claude-haiku-5.5"
         QString keyName; ///< the variable the key goes in; empty: no key
         QString key;
+        QString speech = QStringLiteral("off"); ///< what turns recordings into text, e.g. "whisper:small"
         bool operator==(const Choice &) const = default;
     };
 

@@ -13,9 +13,10 @@ include(KDECMakeSettings)
 include(KDECompilerSettings NO_POLICY_SCOPE)
 include(ECMQmlModule)
 
-find_package(Qt6 ${QT_MIN_VERSION} REQUIRED COMPONENTS Core DBus Gui Network Qml Quick QuickControls2 Widgets)
+find_package(Qt6 ${QT_MIN_VERSION} REQUIRED COMPONENTS Core DBus Gui Multimedia Network Qml Quick QuickControls2 Widgets)
 find_package(KF6 ${KF_MIN_VERSION} REQUIRED COMPONENTS
     Config CoreAddons DBusAddons GlobalAccel I18n IconThemes StatusNotifierItem Wallet WindowSystem)
+find_package(LayerShellQt REQUIRED) # the listening sign on Wayland
 # Loaded from QML at run time.
 find_package(KF6Kirigami ${KF_MIN_VERSION} REQUIRED)
 
@@ -34,10 +35,12 @@ add_library(freefallkde STATIC
     src/engine.cpp
     src/messages.cpp
     src/modellist.cpp
+    src/recorder.cpp
+    src/speechmodel.cpp
     src/steps.cpp
 )
 target_include_directories(freefallkde PUBLIC src)
-target_link_libraries(freefallkde PUBLIC Qt6::Core Qt6::Network KF6::I18n)
+target_link_libraries(freefallkde PUBLIC Qt6::Core Qt6::Multimedia Qt6::Network KF6::I18n)
 
 add_executable(freefall-kde src/main.cpp src/app.cpp src/keystore.cpp)
 ecm_add_qml_module(freefall-kde URI ai.freefall.kde GENERATE_PLUGIN_SOURCE)
@@ -45,6 +48,7 @@ ecm_target_qml_sources(freefall-kde SOURCES
     src/qml/Main.qml
     src/qml/ConfirmCard.qml
     src/qml/ConsentCard.qml
+    src/qml/ListeningSign.qml
     src/qml/MessageDelegate.qml
     src/qml/SettingsPage.qml
 )
@@ -58,6 +62,7 @@ target_link_libraries(freefall-kde PRIVATE
     Qt6::DBus Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Widgets
     KF6::ConfigCore KF6::CoreAddons KF6::DBusAddons KF6::GlobalAccel KF6::I18nQml KF6::IconThemes
     KF6::StatusNotifierItem KF6::Wallet KF6::WindowSystem
+    LayerShellQt::Interface
 )
 
 install(TARGETS freefall-kde ${KDE_INSTALL_TARGETS_DEFAULT_ARGS})

@@ -160,10 +160,29 @@ Kirigami.ApplicationWindow {
                     onAccepted: send.clicked()
                 }
                 Controls.Button {
+                    id: talk
+
+                    visible: !root.app.busy
+                    icon.name: "audio-input-microphone"
+                    text: i18n("Hold to talk")
+                    display: Controls.AbstractButton.IconOnly
+                    highlighted: root.app.listening
+                    // The field gets the focus back when the window does;
+                    // Space on this button works like the mouse.
+                    onPressed: root.app.startTalking()
+                    onReleased: root.app.stopTalking()
+                    onCanceled: root.app.stopTalking()
+                    Controls.ToolTip.text: root.app.talkShortcut.length > 0
+                        ? i18nc("%1 is a key combination", "Hold and talk, or hold %1 anywhere", root.app.talkShortcut)
+                        : text
+                    Controls.ToolTip.visible: hovered && !pressed
+                    Controls.ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
+                Controls.Button {
                     id: send
 
                     visible: !root.app.busy
-                    enabled: field.text.trim().length > 0
+                    enabled: field.text.trim().length > 0 && !root.app.listening
                     icon.name: "document-send"
                     text: i18n("Ask")
                     onClicked: {

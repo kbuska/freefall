@@ -5,6 +5,8 @@
 #include "keystore.h"
 #include "messages.h"
 #include "modellist.h"
+#include "recorder.h"
+#include "speechmodel.h"
 
 #include <KSharedConfig>
 #include <QObject>
@@ -29,6 +31,16 @@ class App : public QObject
     /// stop Freefall while its window is out of the way.
     Q_PROPERTY(bool canAct READ canAct NOTIFY actingChanged)
     Q_PROPERTY(QString stopShortcut READ stopShortcut NOTIFY actingChanged)
+    /// Who turns what the user says into text. Off until the user picks one.
+    Q_PROPERTY(Voice voice READ voice WRITE setVoice NOTIFY voiceChanged)
+    Q_PROPERTY(QString voiceModel READ voiceModel WRITE setVoiceModel NOTIFY voiceChanged)
+    Q_PROPERTY(SpeechModel *speechModel READ speechModel CONSTANT)
+    Q_PROPERTY(QString talkShortcut READ talkShortcut NOTIFY voiceChanged)
+    /// The microphone is open.
+    Q_PROPERTY(bool listening READ listening NOTIFY listeningChanged)
+    Q_PROPERTY(qreal level READ level NOTIFY levelChanged)
+    /// What the sign above all windows says; empty: no sign.
+    Q_PROPERTY(QString signText READ signText NOTIFY signChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY stateChanged)
     Q_PROPERTY(bool askingConsent READ askingConsent NOTIFY stateChanged)
     Q_PROPERTY(bool confirming READ confirming NOTIFY stateChanged)
@@ -41,6 +53,8 @@ class App : public QObject
 public:
     enum Provider { OpenRouter, Local, Demo };
     Q_ENUM(Provider)
+    enum Voice { VoiceOff, VoiceOpenRouter, VoiceLocal };
+    Q_ENUM(Voice)
 
     App(const QString &brain, const QString &client, KSharedConfig::Ptr config, QObject *parent = nullptr);
 
@@ -57,6 +71,16 @@ public:
     bool canAct() const;
     QString stopShortcut() const;
     void setStopShortcut(const QString &keys);
+    Voice voice() const;
+    void setVoice(Voice voice);
+    QString voiceModel() const;
+    void setVoiceModel(const QString &spec);
+    SpeechModel *speechModel();
+    QString talkShortcut() const;
+    void setTalkShortcut(const QString &keys);
+    bool listening() const;
+    qreal level() const;
+    QString signText() const;
     bool busy() const;
     bool askingConsent() const;
     bool confirming() const;
@@ -66,6 +90,9 @@ public:
     QStringList recipients() const;
 
     Q_INVOKABLE void send(const QString &request);
+    /// Push to talk: the microphone is open from one to the other.
+    Q_INVOKABLE void startTalking();
+    Q_INVOKABLE void stopTalking();
     Q_INVOKABLE void answerConsent(bool accept);
     Q_INVOKABLE void answerConfirm(bool approve, bool allowTyping = false);
     Q_INVOKABLE void chooseModel(const QString &spec);
@@ -80,6 +107,10 @@ Q_SIGNALS:
     void choiceChanged();
     void keyChanged();
     void actingChanged();
+    void voiceChanged();
+    void listeningChanged();
+    void levelChanged();
+    void signChanged();
     void stateChanged();
     void recipientsChanged();
     /// The request needs a setting first (a key, a model).
@@ -90,9 +121,12 @@ Q_SIGNALS:
     void hideRequested();
 
 private:
-    enum class State { Idle, Unlocking, Starting, Consent, Opening, Looking, Thinking, Confirm, Stopping };
+    enum class State { Idle, Unlocking, Starting, Consent, Opening, Looking, Transcribing, Thinking, Confirm, Stopping };
 
     void setState(State state);
+    /// A request as text, or as a recording.
+    void begin(const QString &text, const QByteArray &recording);
+    QString speechSpec(bool hasKey) const;
     void needSetting(const QString &why);
     void startEngine(const QString &key);
     void startRun();
@@ -106,9 +140,16 @@ private:
     KeyStore m_keys;
     Messages m_messages;
     ModelList m_models;
+    SpeechModel m_speechModel;
+    Recorder m_recorder;
     Provider m_provider = OpenRouter;
     State m_state = State::Idle;
+    Voice m_voice = VoiceOff;
+    QString m_voiceModel;
+    QString m_talkShortcut;
+    int m_requests = 0; ///< tells a request from the one before it
     QString m_request; ///< waiting for the key or the engine
+    QByteArray m_recording; ///< the same, for a spoken request
     QString m_keyMessage;
     QStringList m_recipients;
     QString m_lastError;

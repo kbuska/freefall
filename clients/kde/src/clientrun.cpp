@@ -49,7 +49,7 @@ QStringList ClientRun::arguments(const Options &options)
     return args;
 }
 
-void ClientRun::start(const Options &options, const QString &request)
+void ClientRun::start(const Options &options, const QString &request, const QByteArray &recording)
 {
     Q_ASSERT(!m_process);
     m_stopping = false;
@@ -82,7 +82,13 @@ void ClientRun::start(const Options &options, const QString &request)
         finish(QStringLiteral("failed"), why.isEmpty() ? i18n("Freefall's Linux client stopped unexpectedly.") : why);
     });
     m_process->start(options.program, arguments(options));
-    send({{QStringLiteral("type"), QStringLiteral("request")}, {QStringLiteral("text"), request}});
+    QJsonObject first{{QStringLiteral("type"), QStringLiteral("request")}};
+    if (recording.isEmpty()) {
+        first.insert(QStringLiteral("text"), request);
+    } else {
+        first.insert(QStringLiteral("audio"), QString::fromLatin1(recording.toBase64()));
+    }
+    send(first);
 }
 
 void ClientRun::answerConsent(bool accept)
@@ -143,6 +149,8 @@ void ClientRun::handle(const QJsonObject &event)
         Q_EMIT session(recipients, text("provider"));
     } else if (kind == QLatin1String("state")) {
         Q_EMIT stateChanged(text("state"));
+    } else if (kind == QLatin1String("heard")) {
+        Q_EMIT heard(text("text"));
     } else if (kind == QLatin1String("step")) {
         Q_EMIT step(text("line"), event.value(QLatin1String("ok")).toBool(), text("error"));
     } else if (kind == QLatin1String("confirm")) {

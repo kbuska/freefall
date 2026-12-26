@@ -174,7 +174,7 @@ KDE_PREFIX ?= $(HOME)/.local
 kde-brain:
 	@command -v uv >/dev/null 2>&1 || { echo "uv is missing: see clients/kde/README.md"; exit 1; }
 	@[ -x $(PY) ] || uv venv --quiet --python ">=3.12,<3.14" .venv
-	uv pip install --quiet --python $(PY) -e .
+	uv pip install --quiet --python $(PY) -e '.[local-stt]'
 
 kde: kde-brain
 	cargo build --locked --release --manifest-path $(CLIENTS) -p freefall-linux --features freefall-linux/pipewire

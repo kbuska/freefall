@@ -1,0 +1,121 @@
+#include "recorder.h"
+
+#include <KLocalizedString>
+#include <QAudioDevice>
+#include <QAudioFormat>
+#include <QAudioSource>
+#include <QMediaDevices>
+
+#include <algorithm>
+#include <cmath>
+
+Recorder::Recorder(QObject *parent)
+    : QObject(parent)
+{
+    m_limit.setSingleShot(true);
+    m_limit.setInterval(maxSeconds * 1000);
+    connect(&m_limit, &QTimer::timeout, this, &Recorder::full);
+}
+
+Recorder::~Recorder()
+{
+    close();
+}
+
+QString Recorder::start()
+{
+    discard();
+    const QAudioDevice device = QMediaDevices::defaultAudioInput();
+    if (device.isNull()) {
+        return i18n("No microphone was found. Check System Settings > Sound.");
+    }
+    QAudioFormat format;
+    format.setSampleRate(rate);
+    format.setChannelCount(1);
+    format.setSampleFormat(QAudioFormat::Int16);
+    if (!device.isFormatSupported(format)) {
+        return i18n("Freefall can't record from %1. Pick another microphone in System Settings > Sound.", device.description());
+    }
+    m_source = std::make_unique<QAudioSource>(device, format);
+    m_input = m_source->start();
+    if (!m_input || m_source->error() != QAudio::NoError) {
+        close();
+        return i18n("The microphone could not be opened.");
+    }
+    connect(m_input, &QIODevice::readyRead, this, &Recorder::read);
+    connect(
+        m_source.get(),
+        &QAudioSource::stateChanged,
+        this,
+        [this](QAudio::State state) {
+            if (state == QAudio::StoppedState) {
+                discard();
+                Q_EMIT failed(i18n("The microphone stopped working."));
+            }
+        },
+        Qt::QueuedConnection); // discard() deletes the sender
+    m_limit.start();
+    return {};
+}
+
+QByteArray Recorder::stop()
+{
+    if (m_input) {
+        read();
+    }
+    close();
+    return std::exchange(m_pcm, {});
+}
+
+void Recorder::discard()
+{
+    close();
+    m_pcm.clear();
+}
+
+bool Recorder::isRecording() const
+{
+    return m_source != nullptr;
+}
+
+qreal Recorder::level() const
+{
+    return m_level;
+}
+
+qreal Recorder::levelOf(const QByteArray &pcm)
+{
+    const auto *samples = reinterpret_cast<const qint16 *>(pcm.constData());
+    const qsizetype count = pcm.size() / qsizetype(sizeof(qint16));
+    if (count == 0) {
+        return 0;
+    }
+    double sum = 0;
+    for (qsizetype i = 0; i < count; ++i) {
+        sum += double(samples[i]) * samples[i];
+    }
+    const double rms = std::sqrt(sum / double(count)) / 32768.0;
+    // -60 dB (a quiet room) to 0 dB: loudness is heard on this scale.
+    return rms > 0 ? std::clamp(1.0 + 20.0 * std::log10(rms) / 60.0, 0.0, 1.0) : 0;
+}
+
+void Recorder::read()
+{
+    const QByteArray chunk = m_input->readAll();
+    const qsizetype room = qsizetype(maxSeconds) * rate * qsizetype(sizeof(qint16)) - m_pcm.size();
+    m_pcm += chunk.first(std::min(chunk.size(), room));
+    m_level = levelOf(chunk);
+    Q_EMIT levelChanged();
+}
+
+void Recorder::close()
+{
+    m_limit.stop();
+    if (m_source) {
+        m_source->disconnect(this);
+        m_input = nullptr;
+        m_source->stop();
+        m_source.reset();
+    }
+    m_level = 0;
+}

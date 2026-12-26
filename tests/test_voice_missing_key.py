@@ -17,7 +17,14 @@ from freefall.audio.stt import make_stt, missing_key
 from freefall.cli import _voice_start
 from freefall.config import Config
 
-KEY_ENVS = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "GROQ_API_KEY", "DEEPSEEK_API_KEY")
+KEY_ENVS = (
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "OPENAI_API_KEY",
+    "GROQ_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "OPENROUTER_API_KEY",
+)
 
 
 @pytest.fixture
@@ -26,7 +33,15 @@ def no_keys(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
-@pytest.mark.parametrize("spec", ["gemini:gemini-3.5-flash-lite", "openai:gpt-4o-mini-transcribe", "deepseek:asr"])
+@pytest.mark.parametrize(
+    "spec",
+    [
+        "gemini:gemini-3.5-flash-lite",
+        "openai:gpt-4o-mini-transcribe",
+        "deepseek:asr",
+        "openrouter:openai/whisper-large-v3-turbo",
+    ],
+)
 def test_cloud_speech_to_text_without_a_key_is_missing_one(no_keys, spec):
     assert missing_key(make_stt(spec, Config()))
 

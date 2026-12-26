@@ -367,6 +367,16 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
     }
 
+    /// Send a finished push to talk recording (PCM16 mono, [`media::AUDIO_RATE`]).
+    /// The brain transcribes it and starts the task it asks for.
+    pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        for (seq, chunk) in (1..).zip(pcm.chunks(media::AUDIO_CHUNK_BYTES)) {
+            self.t
+                .send_binary(media::encode(MediaKind::AudioIn, self.now(), seq, chunk))?;
+        }
+        self.send(ev::INPUT_AUDIO_END, &json!({}))
+    }
+
     /// Capture and send one frame if the scope allows it, then the target's
     /// element table (Private mode). Returns whether a frame was sent.
     pub fn capture_once(&mut self) -> Result<bool, String> {

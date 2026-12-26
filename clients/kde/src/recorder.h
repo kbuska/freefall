@@ -1,0 +1,54 @@
+#pragma once
+
+#include <QByteArray>
+#include <QObject>
+#include <QTimer>
+
+#include <memory>
+
+class QAudioSource;
+class QIODevice;
+
+/// The microphone for push to talk. It is open only between start() and
+/// stop() or discard(), and the recording stays in memory.
+class Recorder : public QObject
+{
+    Q_OBJECT
+
+public:
+    /// What the brain takes: PCM16, mono (media.rs, AUDIO_RATE).
+    static constexpr int rate = 24000;
+    /// The brain transcribes at most this much at a time (MAX_TALK_S).
+    static constexpr int maxSeconds = 120;
+
+    explicit Recorder(QObject *parent = nullptr);
+    ~Recorder() override;
+
+    /// Why the microphone cannot be used, or empty: it records.
+    QString start();
+    /// Closes the microphone and returns what it recorded.
+    QByteArray stop();
+    void discard();
+    bool isRecording() const;
+    /// How loud it is right now, 0 to 1.
+    qreal level() const;
+
+    static qreal levelOf(const QByteArray &pcm);
+
+Q_SIGNALS:
+    void levelChanged();
+    /// maxSeconds are over; the owner calls stop().
+    void full();
+    /// The microphone went away. Nothing is kept.
+    void failed(const QString &why);
+
+private:
+    void read();
+    void close();
+
+    std::unique_ptr<QAudioSource> m_source;
+    QIODevice *m_input = nullptr; ///< owned by m_source
+    QByteArray m_pcm;
+    QTimer m_limit;
+    qreal m_level = 0;
+};

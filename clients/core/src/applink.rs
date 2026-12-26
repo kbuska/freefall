@@ -12,14 +12,15 @@
 //!
 //! ```text
 //! {"type":"request","text":"open the downloads folder"}
+//! {"type":"request","audio":"<base64 of PCM16, mono, 24 kHz>"}
 //! {"type":"consent","accept":true}
 //! {"type":"confirm","id":"...","approve":true,"allow_typing":false}
 //! {"type":"stop"}
 //! ```
 //!
 //! Client to app (`event` names the kind, the full list is in
-//! `clients/README.md`): `hello`, `session`, `state`, `step`, `confirm`,
-//! `say`, `note`, `error`, `ended`. `ended` is always the last line.
+//! `clients/README.md`): `hello`, `session`, `state`, `heard`, `step`,
+//! `confirm`, `say`, `note`, `error`, `ended`. `ended` is always the last line.
 //!
 //! `--mode drive` clicks and types for real. An app passes it only while the
 //! user has turned that on, and shows its Stop button or shortcut meanwhile.
@@ -40,6 +41,7 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
+use data_encoding::BASE64;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -72,8 +74,13 @@ const FRAME_EVERY_ACTING: Duration = Duration::from_millis(400);
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Control {
+    /// What the user typed, or the push to talk recording of what they said:
+    /// one of the two.
     Request {
+        #[serde(default)]
         text: String,
+        #[serde(default)]
+        audio: String,
     },
     Consent {
         accept: bool,
@@ -142,6 +149,26 @@ pub fn read_controls(input: impl BufRead, tx: Sender<Control>) {
         }
     }
     let _ = tx.send(Control::Stop);
+}
+
+/// What the user asked for.
+enum Request {
+    Text(String),
+    /// PCM16, mono, 24 kHz.
+    Audio(Vec<u8>),
+}
+
+impl Request {
+    fn new(text: String, audio: &str) -> Result<Request, String> {
+        match (text.trim().is_empty(), audio.is_empty()) {
+            (false, true) => Ok(Request::Text(text)),
+            (true, false) => match BASE64.decode(audio.as_bytes()) {
+                Ok(pcm) if pcm.len() % 2 == 0 => Ok(Request::Audio(pcm)),
+                _ => Err("the recording is not base64 of 16-bit samples".into()),
+            },
+            _ => Err("the first line must be a request with text or audio".into()),
+        }
+    }
 }
 
 /// The app's side of the pipe, shared by the consent question and the
@@ -229,10 +256,10 @@ fn run(
     consent_file: Option<PathBuf>,
     open: impl FnOnce() -> Result<Opened, String>,
 ) -> Result<Outcome, String> {
-    let text = match inbox.wait() {
-        Control::Request { text } if !text.trim().is_empty() => text,
+    let request = match inbox.wait() {
+        Control::Request { text, audio } => Request::new(text, &audio)?,
         Control::Stop => return Ok(Outcome::Stopped),
-        _ => return Err("the first line must be a request with text".into()),
+        _ => return Err("the first line must be a request".into()),
     };
     let mut gate = (!a.fake).then(|| consent_gate(consent_file, a.yes, inbox.clone(), out.clone()));
 
@@ -286,7 +313,7 @@ fn run(
     if let Some(opener) = opened.opener {
         c.set_opener(opener);
     }
-    let outcome = work(&mut c, a, &text, inbox, out);
+    let outcome = work(&mut c, a, &request, inbox, out);
     c.release_input();
     outcome
 }
@@ -485,7 +512,7 @@ impl Question {
     }
 }
 
-fn work(c: &mut Client<WsTransport>, a: &Args, text: &str, inbox: &Inbox, out: &Out) -> Result<Outcome, String> {
+fn work(c: &mut Client<WsTransport>, a: &Args, request: &Request, inbox: &Inbox, out: &Out) -> Result<Outcome, String> {
     let mut budget = Duration::from_secs(a.seconds);
     let start = Instant::now();
     let mut told = Told::default();
@@ -497,8 +524,18 @@ fn work(c: &mut Client<WsTransport>, a: &Args, text: &str, inbox: &Inbox, out: &
     };
     emit(out, json!({"event": "state", "state": "looking"}));
     c.capture_once()?;
-    c.send_text(text)?;
-    emit(out, json!({"event": "state", "state": "thinking"}));
+    // A recording is no request until the brain says what it heard.
+    let mut transcribing = matches!(request, Request::Audio(_));
+    match request {
+        Request::Text(text) => {
+            c.send_text(text)?;
+            emit(out, json!({"event": "state", "state": "thinking"}));
+        }
+        Request::Audio(pcm) => {
+            c.send_audio(pcm)?;
+            emit(out, json!({"event": "state", "state": "transcribing"}));
+        }
+    }
     let mut last_frame = Instant::now();
     let outcome = loop {
         let left = budget.saturating_sub(start.elapsed());
@@ -518,6 +555,20 @@ fn work(c: &mut Client<WsTransport>, a: &Args, text: &str, inbox: &Inbox, out: &
         told.flush(c, out);
         if c.stopped() {
             break Outcome::Stopped;
+        }
+        if transcribing {
+            match &event {
+                Some(BrainEvent::TaskUpdated(t)) => {
+                    transcribing = false;
+                    emit(out, json!({"event": "heard", "text": t.title}));
+                    emit(out, json!({"event": "state", "state": "thinking"}));
+                }
+                // The user said a stop word: the brain stopped and has no task.
+                Some(BrainEvent::Label(l)) if l.label == "Paused" => break Outcome::Stopped,
+                // Nothing was heard, or nothing could transcribe it.
+                Some(BrainEvent::Error(e)) => break Outcome::Failed(e.message.clone()),
+                _ => {}
+            }
         }
         match event {
             Some(BrainEvent::TaskUpdated(t)) if t.state == "done" => break Outcome::Done,
@@ -550,14 +601,16 @@ fn work(c: &mut Client<WsTransport>, a: &Args, text: &str, inbox: &Inbox, out: &
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media::{self, MediaKind};
     use crate::protocol::{encode, ev};
     use crate::runner::{FAKE_TARGET, parse_args};
     use std::sync::mpsc::channel;
     use std::thread::JoinHandle;
     use tungstenite::Message;
 
-    /// What the stub brain got: frames per connection, confirmation answers.
-    type Seen = (Vec<usize>, Vec<bool>);
+    /// What the stub brain got: frames per connection, confirmation answers,
+    /// recorded audio.
+    type Seen = (Vec<usize>, Vec<bool>, Vec<u8>);
 
     /// A brain on a free loopback port. It answers each session with
     /// `created`, each request with `replies` and each confirmation with
@@ -567,7 +620,7 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("ws://{}/v1/session", listener.local_addr().unwrap());
         let handle = std::thread::spawn(move || {
-            let (mut frames, mut answers) = (Vec::new(), Vec::new());
+            let (mut frames, mut answers, mut audio) = (Vec::new(), Vec::new(), Vec::new());
             let done = done().1;
             for stream in listener.incoming() {
                 let stream = stream.unwrap();
@@ -578,8 +631,11 @@ mod tests {
                 frames.push(0);
                 while let Ok(msg) = ws.read() {
                     let Message::Text(text) = msg else {
-                        if msg.is_binary() {
-                            *frames.last_mut().unwrap() += 1;
+                        if let Message::Binary(b) = msg {
+                            match media::decode(&b).unwrap() {
+                                (MediaKind::AudioIn, .., pcm) => audio.extend_from_slice(pcm),
+                                _ => *frames.last_mut().unwrap() += 1,
+                            }
                         }
                         continue;
                     };
@@ -590,7 +646,7 @@ mod tests {
                             answers.push(v["data"]["approved"].as_bool().unwrap());
                             vec![(ev::TASK_UPDATED, &done)]
                         }
-                        ev::INPUT_TEXT_APPEND => replies.iter().map(|(k, v)| (*k, v)).collect(),
+                        ev::INPUT_TEXT_APPEND | ev::INPUT_AUDIO_END => replies.iter().map(|(k, v)| (*k, v)).collect(),
                         _ => Vec::new(),
                     };
                     for (i, (kind, data)) in send.into_iter().enumerate() {
@@ -601,7 +657,7 @@ mod tests {
                     }
                 }
             }
-            (frames, answers)
+            (frames, answers, audio)
         });
         (url, handle)
     }
@@ -620,6 +676,7 @@ mod tests {
         events: Vec<Value>,
         frames: Vec<usize>,
         answers: Vec<bool>,
+        audio: Vec<u8>,
         opened: bool,
     }
 
@@ -669,12 +726,13 @@ mod tests {
         let addr = url.trim_start_matches("ws://").trim_end_matches("/v1/session");
         drop(std::net::TcpStream::connect(addr).unwrap());
         let events = events.borrow().clone();
-        let (frames, answers) = stub.join().unwrap();
+        let (frames, answers, audio) = stub.join().unwrap();
         Served {
             outcome,
             events,
             frames,
             answers,
+            audio,
             opened: opened.get(),
         }
     }
@@ -742,6 +800,43 @@ mod tests {
         assert_eq!(s.named("say").len(), 1);
         assert_eq!(s.named("error")[0]["message"], "still reading");
         assert!(s.named("note").is_empty(), "the error is not repeated as a note");
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn a_recording_is_sent_after_the_yes_and_the_app_learns_what_was_heard() {
+        let file = consent_file("audio");
+        let pcm: Vec<u8> = (0..media::AUDIO_CHUNK_BYTES + 10).map(|i| i as u8).collect();
+        let request = json!({"type": "request", "audio": BASE64.encode(&pcm)}).to_string();
+        let no = served(vec![done()], &[&request, NO], Some(file.clone()), true);
+        assert_eq!((no.outcome, no.audio.len()), (Outcome::Declined, 0));
+
+        let active = json!({"task_id": 1, "state": "active", "title": "open the downloads folder"});
+        let replies = vec![(ev::TASK_UPDATED, active), done()];
+        let yes = served(replies, &[&request, YES], Some(file.clone()), true);
+        assert_eq!(yes.outcome, Outcome::Done, "{:?}", yes.events);
+        assert_eq!(yes.audio, pcm);
+        let heard = yes.named("heard");
+        assert_eq!(heard.len(), 1);
+        assert_eq!(heard[0]["text"], "open the downloads folder");
+
+        // Silence ends the run, and a spoken stop word is a stop.
+        let e = json!({"code": "audio", "message": "No speech heard"});
+        let silent = served(vec![(ev::ERROR, e)], &[&request], Some(file.clone()), true);
+        assert_eq!(silent.outcome, Outcome::Failed("No speech heard".into()));
+        let paused = (ev::LABEL_UPDATED, json!({"label": "Paused"}));
+        let stop = served(vec![paused], &[&request], Some(file.clone()), true);
+        assert_eq!(stop.outcome, Outcome::Stopped);
+        for bad in [
+            r#"{"type":"request"}"#,
+            r#"{"type":"request","audio":"AA=="}"#,
+            r#"{"type":"request","audio":"AAAA"}"#,
+        ] {
+            assert!(
+                matches!(served(vec![], &[bad], None, true).outcome, Outcome::Failed(_)),
+                "{bad}"
+            );
+        }
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 

@@ -90,8 +90,8 @@ client's process id (printed at start) does the same. A stop file left from
 before a run is removed when the run starts, so it never stops a new run.
 Ctrl+C in the client's terminal also ends the run. Esc twice on X11 and the
 stop shortcut on Wayland keep working as before, next to it, and if any of
-these watchers ends, the run stops. The Linux client sends no voice, so a
-spoken stop word does not apply to it.
+these watchers ends, the run stops. The Linux client does not listen while it
+works, so a spoken stop word does not stop a run.
 
 Background mode needs at least one working stop (Esc twice, a bound stop
 shortcut, or the stop file): without any, only dry-run and guide run, and
@@ -212,6 +212,7 @@ The app writes:
 | Line | Meaning |
 |---|---|
 | `{"type":"request","text":"..."}` | first line: what the user asked (not an argument, because other users can read a command line) |
+| `{"type":"request","audio":"..."}` | instead of text: a push to talk recording, base64 of 16-bit mono samples at 24 kHz, at most 120 s. The brain needs a speech-to-text (`freefall serve --stt`) |
 | `{"type":"consent","accept":true}` | the answer to `waiting_for_consent` |
 | `{"type":"confirm","id":"...","approve":true,"allow_typing":false}` | the answer to a `confirm` event; `allow_typing` types plain text without asking for the rest of this request |
 | `{"type":"stop"}` | stop everything, like Esc twice; so does the end of stdin |
@@ -222,7 +223,8 @@ The client writes:
 |---|---|
 | `hello` | `version` (1), `client`, `mode` |
 | `session` | `brain`, `provider`, `verified`, `recipients` (who gets the screen; empty: it stays on this computer) |
-| `state` | `state`: `waiting_for_consent`, `opening_screen`, `looking`, `thinking` |
+| `state` | `state`: `waiting_for_consent`, `opening_screen`, `looking`, `transcribing` (after `audio`), `thinking` |
+| `heard` | `text`: what the brain made of the recording |
 | `step` | `id`, `line` (the command, typed text included: show it, never log it), `ok`, `error` |
 | `confirm` | `id`, `summary` (the command and why it asks), `seconds` until no answer is a no, `typing` (plain text for a field nothing could read, maybe a password field) |
 | `say`, `note` | `text`: a reply for the user, a line of the session log |

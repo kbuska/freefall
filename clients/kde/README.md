@@ -1,17 +1,19 @@
 # Freefall for KDE Plasma
 
-A window and a tray icon for Freefall on Plasma 6. You type what you want,
-Freefall looks at your screen with the model you picked, and lists the steps
+A window and a tray icon for Freefall on Plasma 6. You type or say what you
+want, Freefall looks at your screen with the model you picked, and lists the steps
 it would take. Turn on **Click and type for me** and it does them.
 
 - **Models:** any OpenRouter model that reads images, or a model on this
   computer through Ollama, LM Studio or vLLM. A demo needs neither.
 - **Your key** is kept in KWallet, never in a file. Without a wallet it is
   kept in memory until you quit.
+- **Voice:** hold Meta+Shift+Space or the microphone button, talk, let go. Off
+  until you pick where Whisper runs.
 - **Before your screen is opened**, a card names who will get it. Freefall
   asks again when someone new is on the list.
 - **Stop:** the Stop button, the tray menu, or Meta+Shift+Esc.
-- **Open:** Ctrl+Alt+Space. Both shortcuts are in System Settings > Shortcuts.
+- **Open:** Ctrl+Alt+Space. All shortcuts are in System Settings > Shortcuts.
 
 ## Clicking and typing
 
@@ -28,12 +30,28 @@ The switch is off every time Freefall starts. While it is on:
 - `open` starts apps from the application launcher, folders and web links.
 - On Wayland, using your own mouse does not interrupt it. Use the stop key.
 
+## Talking
+
+Pick one in the settings under **Voice**:
+
+- **Whisper through OpenRouter** uses the key you saved. Each recording goes
+  to OpenRouter.
+- **Whisper on this computer** downloads a model once (250 MB, or 1.1 GB for
+  the more accurate one). Recordings stay here. The first request after a start
+  waits while the model loads.
+
+The microphone is open only while you hold the key or the button, for at most
+two minutes, and a sign with a level bar is above all windows for that long.
+Recordings are never written to disk. The stop key throws one away. What
+Freefall heard appears in the window as your request; with **Click and type for
+me** on, it acts on it at once.
+
 ## Install from source on Fedora KDE
 
 ```bash
 sudo dnf install gcc-c++ cmake ninja-build extra-cmake-modules cargo clang-devel pipewire-devel uv \
-  qt6-qtbase-devel qt6-qtdeclarative-devel \
-  'cmake(KF6Config)' 'cmake(KF6CoreAddons)' 'cmake(KF6DBusAddons)' 'cmake(KF6GlobalAccel)' \
+  qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtmultimedia-devel \
+  'cmake(LayerShellQt)' 'cmake(KF6Config)' 'cmake(KF6CoreAddons)' 'cmake(KF6DBusAddons)' 'cmake(KF6GlobalAccel)' \
   'cmake(KF6I18n)' 'cmake(KF6IconThemes)' 'cmake(KF6Kirigami)' 'cmake(KF6StatusNotifierItem)' \
   'cmake(KF6Wallet)' 'cmake(KF6WindowSystem)'
 make kde-install
@@ -73,7 +91,8 @@ To remove it: `xargs rm < clients/kde/build/install_manifest.txt`.
 `Engine` starts the brain (`freefall serve`) on a free loopback port with one
 key and a fresh owner token. For each request `ClientRun` starts
 `freefall-linux app` (`../README.md`, "For desktop apps"), which asks for
-consent, opens the screen and sends back the steps. The QML in `src/qml` shows
+consent, opens the screen and sends back the steps. `Recorder` holds a push to
+talk recording in memory and `ClientRun` passes it on; the brain transcribes it. The QML in `src/qml` shows
 them. `FREEFALL_BRAIN` and `FREEFALL_CLIENT` point the app at another brain or
 client.
 
