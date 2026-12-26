@@ -1099,7 +1099,7 @@ mod tests {
             line("1", "box 10 20 30 40 \"Save\" @save color=red keep"),
             line("2", "arrow 1 1 999999 1"),
             line("3", "box #4"),
-            line("4", "answer \"Press **Save**.\""),
+            line("4", "answer \"Press **Save**.\\nThen close it.\""),
             line("5", "clear"),
         ]});
         let s = served(
@@ -1121,7 +1121,7 @@ mod tests {
             drawn[0]
         );
         assert_eq!(drawn[1]["shape"], "clear");
-        assert_eq!(s.named("say")[0]["text"], "Press **Save**.");
+        assert_eq!(s.named("say")[0]["text"], "Press **Save**.\nThen close it.");
         assert_eq!(
             s.named("step").iter().filter(|e| e["ok"] == false).count(),
             2,

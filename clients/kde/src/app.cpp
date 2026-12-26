@@ -14,7 +14,7 @@ namespace
 const QString openRouterKey = QStringLiteral("OPENROUTER_API_KEY");
 const QString hostedSpeech = QStringLiteral("openrouter:openai/whisper-large-v3-turbo");
 const QString defaultSpeechModel = QStringLiteral("whisper:small");
-constexpr int tailMs = 200; // the last word is still on its way when the key goes up
+constexpr int tailMs = 250; // the last word is still on its way when the key goes up
 constexpr int shortestTalkMs = tailMs + 300; // less is a tap, not words
 // Whisper is less sure of a word at the very start of a recording.
 constexpr int leadMs = 300;
@@ -403,6 +403,10 @@ void App::report(int kind, const QString &text, const QString &detail)
 
 void App::startTalking(bool fromWindow)
 {
+    if (listening()) {
+        ++m_releases; // the keys slipped for a moment: it is the same sentence
+        return;
+    }
     if (busy()) {
         return;
     }
@@ -423,7 +427,7 @@ void App::startTalking(bool fromWindow)
             m_spoken = true;
             setState(State::Listening);
             Q_EMIT listeningChanged();
-            if (acting() && !fromWindow) {
+            if (looks() && !fromWindow) {
                 Q_EMIT hideRequested();
             }
             getReady(); // while the user talks
@@ -436,8 +440,8 @@ void App::startTalking(bool fromWindow)
 void App::stopTalking()
 {
     if (listening()) {
-        QTimer::singleShot(tailMs, this, [this, request = m_requests] {
-            if (m_requests == request) {
+        QTimer::singleShot(tailMs, this, [this, request = m_requests, release = ++m_releases] {
+            if (m_requests == request && m_releases == release) {
                 finishTalking();
             }
         });
@@ -464,12 +468,28 @@ void App::finishTalking()
     recording.prepend(QByteArray(qsizetype(Recorder::rate) * 2 * leadMs / 1000, '\0'));
     m_clock.start();
     setState(State::Starting);
-    if (m_run.isRunning()) {
-        m_run.request({}, recording);
-        clientState(std::exchange(m_clientState, {}));
-    } else {
+    if (!m_run.isRunning()) {
         m_recording = recording; // startRun() follows
+        return;
     }
+    const auto ask = [this, recording, request = m_requests] {
+        if (m_requests == request && m_run.isRunning() && m_state != State::Stopping) {
+            m_run.request({}, recording);
+        }
+    };
+    clientState(std::exchange(m_clientState, {}));
+    if (m_fromShortcut || !looks()) {
+        ask();
+    } else {
+        QTimer::singleShot(hideMs, this, ask); // the window goes only now
+    }
+}
+
+/// Requests are about the real screen, so Freefall's window must not be in
+/// the picture: it covers what the user asks about, and the model reads it.
+bool App::looks() const
+{
+    return m_provider != Demo;
 }
 
 /// The microphone is off, whatever happens to the request.
@@ -671,6 +691,7 @@ void App::send(const QString &request)
     }
     closeAnswer();
     m_fromShortcut = false;
+    m_answerTo = text;
     m_messages.add(Messages::Request, text);
     begin(text, {});
 }
@@ -683,6 +704,9 @@ void App::begin(const QString &text, const QByteArray &recording)
     m_quietStop = false;
     m_clock.start();
     setState(State::Unlocking);
+    if (looks()) {
+        Q_EMIT hideRequested();
+    }
     getReady();
 }
 
@@ -772,7 +796,7 @@ void App::clientState(const QString &state)
         Q_EMIT showRequested();
     } else if (state == QLatin1String("opening_screen") || state == QLatin1String("ready")) {
         setState(State::Opening);
-        if (m_runActs) {
+        if (looks()) {
             Q_EMIT hideRequested();
         }
     } else if (state == QLatin1String("looking")) {
@@ -868,11 +892,11 @@ void App::runEnded(const QString &outcome, const QString &message)
     const bool acted = std::exchange(m_runActs, false);
     if (outcome == QLatin1String("stopped")) {
         m_drawings.clear();
-    } else if (!m_fromShortcut) {
-        m_drawings.expire(drawingsAfterMs);
     }
-    if (!m_fromShortcut) {
-        if (acted) {
+    // Freefall's window would hide what it drew.
+    if (!m_fromShortcut && !(m_drew && outcome == QLatin1String("done"))) {
+        m_drawings.expire(drawingsAfterMs);
+        if (looks()) {
             Q_EMIT showRequested();
         }
     } else if (kind == Messages::Error || m_replies.isEmpty()) {

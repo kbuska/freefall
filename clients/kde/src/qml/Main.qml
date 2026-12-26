@@ -76,8 +76,8 @@ Kirigami.ApplicationWindow {
                 icon.name: "ai.freefall.app"
                 text: i18n("What do you want to do?")
                 explanation: root.app.acting
-                    ? i18n("Freefall looks at your screen, then clicks and types for you. Its window hides while it works.")
-                    : i18n("Freefall looks at your screen and lists the steps it would take. It doesn't click or type.")
+                    ? i18n("Freefall looks at your screen, then clicks and types for you. Its window hides meanwhile.")
+                    : i18n("Freefall looks at your screen and shows you what to do. It doesn't click or type. Its window hides meanwhile.")
             }
         }
 
