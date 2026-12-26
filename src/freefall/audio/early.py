@@ -90,6 +90,11 @@ class EarlyTranscriber:
     after_margin_db: float = 6.0  # quiet is at most this far above the floor ...
     after_min_db: float = SILENCE_DBFS + 3.0  # ... or at most this loud
     noise_db: float = -60.0
+    # What was said so far, when a run ends and the speaker is still quiet, and
+    # that they went on talking after a pause: for work that can start on a
+    # guess (server/session.py, prepare).
+    on_text: Callable[[str], None] | None = None
+    on_speech: Callable[[], None] | None = None
     stats: EarlyStats = field(default_factory=EarlyStats)
     _heard: bool = False
     _silent: int = 0  # samples of quiet since the last voiced window
@@ -139,6 +144,8 @@ class EarlyTranscriber:
                 # incomplete.
                 self._valid = False
                 self.stats.discarded += 1
+                if self.on_speech is not None:
+                    self.on_speech()
         if (
             self._heard
             and self._silent * 1000 >= self.pause_ms * self.rate
@@ -156,9 +163,15 @@ class EarlyTranscriber:
         self._valid = True
         self.stats.started += 1
         self._task = loop.create_task(self.stt.transcribe(pcm, self.rate))
+        if self.on_text is not None:
+            self._task.add_done_callback(self._tell)
         # The incomplete window carried so far is part of the snapshot: from
         # here on, only audio that arrives after it is judged against the run.
         self._rest = b""
+
+    def _tell(self, task: asyncio.Task) -> None:
+        if task is self._task and self._valid and not task.cancelled() and task.exception() is None and task.result():
+            self.on_text(task.result())
 
     async def take(self) -> str | None:
         """The early transcript when it covers everything that was said, else None.

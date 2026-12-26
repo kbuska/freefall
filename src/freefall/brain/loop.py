@@ -68,6 +68,7 @@ from ..typed_text import remember as remember_typed
 from ..typed_text import scrub as scrub_typed
 from ..types import Frame
 from ..platforms import resolve_platform
+from .prepared import PreparedReply
 from .prompt import build_context, system_prompt
 from .stream_guard import StreamGuard
 
@@ -673,6 +674,8 @@ class Brain:
         self.private_hints: list[str] = []
         self.timings: list[ActionTiming] = []
         self.extra_images: list[Frame] = []
+        # A reply to the first turn that was asked for before the task began.
+        self.prepared: PreparedReply | None = None
         self._inspect_source: Frame | None = None
         self._retry_zoom: tuple[Frame, list[Frame]] | None = None
         self.interrupted = asyncio.Event()
@@ -2131,45 +2134,10 @@ class Brain:
             or (self.frame_ready and frame is not None and not self.frame_ready(frame))
         )
 
-    async def _turn(self, turn: int) -> tuple[int, bool]:
-        """Run one planner turn. Returns (#commands, stopped_early)."""
-        frames = self.ring.latest(self.cfg.frames_per_turn)
+    def _planner_request(self, turn: int, frames: list[Frame], table) -> tuple[list[Message], list[Frame], str]:
+        """What the planner is asked this turn: messages, images, and the
+        context as the run log may keep it. Uses up the feedback and the zooms."""
         frame = frames[-1]
-        # Regenerate zoom labels only if the retry still sees the same frame.
-        retry, self._retry_zoom = self._retry_zoom, None
-        if retry is not None and frame is retry[0]:
-            self.extra_images = retry[1]
-        self.draw_budget.new_turn()
-        # The element table read for this frame (the client sends it just
-        # after the frame); none when the client sends no tables or its newest
-        # one is for another frame size.
-        self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
-        self._table_for = frame.seq
-        # A new turn: lines that move focus have run, and client_focus() reads
-        # their time against the client's reports instead.
-        self._client_stale = False
-        self._planned_held = set(self.gate.held)
-        self._plan_app = await self.front_bundle()
-        table = self.table
-        request_t = self.clock.now()
-        obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
-        # feedback clock: this request includes the frames that showed earlier effects
-        for t in self.timings:
-            if (
-                t.app_response_t is not None
-                and t.feedback_t is None
-                and t.extra.get("app_frame_seq", 1 << 30) <= frame.seq
-            ):
-                t.feedback_t = request_t
-        if self.extra_images:
-            # The number of full screenshots is only known on this turn.
-            zooms = ". ".join(
-                f"Image {i} shows {crop.label}" for i, crop in enumerate(self.extra_images, len(frames) + 1)
-            )
-            self.feedback.append(
-                f"Use image {len(frames)} for screen coordinates. "
-                f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
-            )
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
         parts = dict(
@@ -2213,6 +2181,64 @@ class Brain:
             draw_visible=self.cfg.draw_visible,
         )
         messages = [Message("system", prompt), Message("user", context)]
+        return messages, images, logged
+
+    def first_request(self, task: str) -> tuple[list[Message], list[Frame]]:
+        """The request that the first turn of `task` would send now, for a
+        planner asked ahead of time (brain/prepared.py). Runs nothing."""
+        self.task = task
+        frames = self.ring.latest(self.cfg.frames_per_turn)
+        messages, _, _ = self._planner_request(1, frames, None)
+        return messages, frames
+
+    async def _turn(self, turn: int) -> tuple[int, bool]:
+        """Run one planner turn. Returns (#commands, stopped_early)."""
+        frames = self.ring.latest(self.cfg.frames_per_turn)
+        prepared, self.prepared = self.prepared, None
+        if prepared is not None:
+            ready = self.frame_ready is None or self.frame_ready(prepared.frames[-1])
+            if ready and prepared.shows(frames[-1]):
+                frames = prepared.frames
+            else:
+                prepared.cancel()
+                prepared = None
+        frame = frames[-1]
+        # Regenerate zoom labels only if the retry still sees the same frame.
+        retry, self._retry_zoom = self._retry_zoom, None
+        if retry is not None and frame is retry[0]:
+            self.extra_images = retry[1]
+        self.draw_budget.new_turn()
+        # The element table read for this frame (the client sends it just
+        # after the frame); none when the client sends no tables or its newest
+        # one is for another frame size.
+        self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+        self._table_for = frame.seq
+        # A new turn: lines that move focus have run, and client_focus() reads
+        # their time against the client's reports instead.
+        self._client_stale = False
+        self._planned_held = set(self.gate.held)
+        self._plan_app = await self.front_bundle()
+        table = self.table
+        request_t = self.clock.now()
+        obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
+        # feedback clock: this request includes the frames that showed earlier effects
+        for t in self.timings:
+            if (
+                t.app_response_t is not None
+                and t.feedback_t is None
+                and t.extra.get("app_frame_seq", 1 << 30) <= frame.seq
+            ):
+                t.feedback_t = request_t
+        if self.extra_images:
+            # The number of full screenshots is only known on this turn.
+            zooms = ". ".join(
+                f"Image {i} shows {crop.label}" for i, crop in enumerate(self.extra_images, len(frames) + 1)
+            )
+            self.feedback.append(
+                f"Use image {len(frames)} for screen coordinates. "
+                f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
+            )
+        messages, images, logged = self._planner_request(turn, frames, table)
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
             f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
@@ -2256,7 +2282,11 @@ class Brain:
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
-        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+        stream = prepared.reply(messages) if prepared is not None else None
+        if stream is not None:
+            self.provider = prepared.provider  # its timing is this turn's
+        else:
+            stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
         stop_task = asyncio.create_task(self._stop_watch())
         line_start: float | None = None
         stopped = False
