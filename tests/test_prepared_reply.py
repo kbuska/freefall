@@ -15,7 +15,7 @@ from freefall.server.dispatch import stale
 from freefall.commands import parse_line
 from freefall.types import Frame
 from test_early_stt import CountingSTT, quiet, voiced
-from test_live_words import talk
+from test_live_words import SPEC, talk
 from test_server import HEADER, client, send
 
 
@@ -181,6 +181,24 @@ def test_at_most_two_replies_are_prepared_for_a_request(monkeypatch, planner):
                 seq = await talk(ws, voiced(600), quiet(400), seq=seq)
                 await events(ws, 0.1)
             assert len(planner.asked) == 2
+
+    asyncio.run(run())
+
+
+def test_an_account_without_live_words_still_prepares_in_the_pause(monkeypatch, planner):
+    stt = hear(monkeypatch, "click the box")
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)  # no connection to take
+
+    async def run():
+        async with client() as (ws, s):
+            s.cfg.stt, s.cfg.prepare_early = SPEC, True
+            await show(ws, s, 18, picture())
+            await talk(ws, voiced(600), quiet(400))
+            await events(ws)
+            assert len(planner.asked) == 1
+            await send(ws, "input.audio.end")
+            await commands(ws)
+            assert len(planner.asked) == 1 and len(stt.calls) == 1
 
     asyncio.run(run())
 

@@ -76,8 +76,7 @@ QProcessEnvironment Engine::environment(const Choice &choice, const QString &tok
     env.insert(QStringLiteral("FREEFALL_OWNER_TOKEN"), token);
     env.insert(QStringLiteral("FREEFALL_EXIT_WITH_APP"), QStringLiteral("1"));
     env.insert(QStringLiteral("PYTHONUNBUFFERED"), QStringLiteral("1"));
-    // A recording comes whole, so there is no pause to start early in.
-    env.insert(QStringLiteral("FREEFALL_STT_EARLY"), QStringLiteral("off"));
+    env.insert(QStringLiteral("FREEFALL_PREPARE_EARLY"), choice.prepareEarly ? QStringLiteral("1") : QStringLiteral("0"));
     const bool hasKey = !choice.keyName.isEmpty() && !choice.key.isEmpty();
     // Names only: tells the brain an app started it and where its keys are from.
     env.insert(QStringLiteral("FREEFALL_APP_KEYS"), hasKey ? choice.keyName : QString());

@@ -647,7 +647,9 @@ class Session:
                 if guess:
                     guess["on_pause"] = self.prepare
                 return live_words.LiveWords(connection, on_words=self.show_words, **guess)
-        if early_enabled(self.cfg):
+        # Without live words, the pause is where the words can come early. The
+        # user of `prepare_early` agreed to send speech before the release.
+        if early_enabled(self.cfg) or (guess and live_words.is_live(self.cfg.stt)):
             if guess:
                 guess["on_text"] = self.prepare
             return EarlyTranscriber(make_stt(self.cfg.stt, self.cfg), 24000, **guess)

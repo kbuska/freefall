@@ -12,12 +12,14 @@
 namespace
 {
 const QString openRouterKey = QStringLiteral("OPENROUTER_API_KEY");
-const QString hostedSpeech = QStringLiteral("openrouter:openai/whisper-large-v3-turbo");
+const QString hostedSpeech = QStringLiteral("openrouter-live:mistralai/voxtral-mini-transcribe-realtime-3");
 const QString defaultSpeechModel = QStringLiteral("whisper:small");
 constexpr int tailMs = 250; // the last word is still on its way when the key goes up
 constexpr int shortestTalkMs = tailMs + 300; // less is a tap, not words
 // Whisper is less sure of a word at the very start of a recording.
 constexpr int leadMs = 300;
+constexpr int bytesPerMs = Recorder::rate * int(sizeof(qint16)) / 1000;
+constexpr int passMs = 100; // sound goes to the client in parts of at least this
 constexpr int drawingMs = 6000; // while Freefall acts: what they show may be gone soon
 constexpr int drawingsAfterMs = 20000; // after a request, without an answer above the windows
 constexpr int hideMs = 400; // for the window to be gone and the one below to have the focus
@@ -94,10 +96,12 @@ App::App(const QString &brain, const QString &client, KSharedConfig::Ptr config,
     m_voiceModel = group(m_config).readEntry("SpeechModel", defaultSpeechModel);
     m_speechModel.setSpec(m_voiceModel);
     m_language = group(m_config).readEntry("Language", systemLanguage());
+    m_prepareEarly = group(m_config).readEntry("PrepareEarly", true);
 
     connect(this, &App::listeningChanged, this, &App::signChanged);
     connect(this, &App::stateChanged, this, &App::signChanged);
     connect(&m_recorder, &Recorder::levelChanged, this, &App::levelChanged);
+    connect(&m_recorder, &Recorder::levelChanged, this, &App::passSound);
     connect(&m_recorder, &Recorder::awake, this, &App::signChanged);
     connect(&m_recorder, &Recorder::full, this, &App::finishTalking);
     if (m_voice != VoiceOff) {
@@ -117,8 +121,10 @@ App::App(const QString &brain, const QString &client, KSharedConfig::Ptr config,
         Q_EMIT recipientsChanged();
     });
     connect(&m_run, &ClientRun::stateChanged, this, &App::clientState);
-    connect(&m_run, &ClientRun::heard, this, [this](const QString &text) {
+    connect(&m_run, &ClientRun::words, this, &App::setWords);
+    connect(&m_run, &ClientRun::heard, this, [this](const QString &text, bool live) {
         m_spoken = false;
+        m_heardLive = live;
         m_heardMs = m_clock.elapsed();
         m_answerTo = text;
         m_messages.add(Messages::Request, text);
@@ -294,6 +300,22 @@ QVariantList App::languages() const
     return all;
 }
 
+bool App::prepareEarly() const
+{
+    return m_prepareEarly;
+}
+
+void App::setPrepareEarly(bool prepare)
+{
+    if (prepare != m_prepareEarly) {
+        m_prepareEarly = prepare;
+        auto settings = group(m_config);
+        settings.writeEntry("PrepareEarly", prepare);
+        m_config->sync();
+        Q_EMIT voiceChanged();
+    }
+}
+
 SpeechModel *App::speechModel()
 {
     return &m_speechModel;
@@ -333,6 +355,19 @@ QString App::signText() const
         return hearing() ? i18n("Listening… let go when you're done") : i18n("Turning on the microphone…");
     }
     return m_spoken && busy() && m_state != State::Consent && m_state != State::Stopping ? i18n("Got it, one moment…") : QString();
+}
+
+QString App::words() const
+{
+    return m_words;
+}
+
+void App::setWords(const QString &words)
+{
+    if (words != m_words) {
+        m_words = words;
+        Q_EMIT wordsChanged();
+    }
 }
 
 QString App::answer() const
@@ -423,6 +458,8 @@ void App::startTalking(bool fromWindow)
         const QString why = m_recorder.start();
         if (why.isEmpty()) {
             m_clientState.clear();
+            m_passed = 0;
+            setWords({});
             m_quietStop = false;
             m_spoken = true;
             setState(State::Listening);
@@ -448,15 +485,36 @@ void App::stopTalking()
     }
 }
 
+void App::passSound()
+{
+    if (!listening() || !m_run.isRunning() || !m_recorder.hasSound()) {
+        return;
+    }
+    const QByteArray recording = m_recorder.soFar();
+    // Nothing goes out for a tap: that is no request.
+    if (recording.size() < qsizetype(bytesPerMs) * shortestTalkMs || recording.size() - m_passed < qsizetype(bytesPerMs) * passMs) {
+        return;
+    }
+    const QByteArray whole = recording.first(recording.size() & ~qsizetype(1)); // no half sample
+    m_run.sound(rest(whole));
+    m_passed = whole.size();
+}
+
+QByteArray App::rest(const QByteArray &recording) const
+{
+    const QByteArray lead(m_passed == 0 ? qsizetype(bytesPerMs) * leadMs : 0, '\0');
+    return lead + recording.sliced(m_passed);
+}
+
 void App::finishTalking()
 {
     if (!listening()) {
         return;
     }
     const bool heard = m_recorder.hasSound();
-    QByteArray recording = m_recorder.stop();
+    QByteArray recording = m_recorder.stop(); // the last of it is not passed on yet
     Q_EMIT listeningChanged();
-    const bool tapped = recording.size() < qsizetype(Recorder::rate) * 2 * shortestTalkMs / 1000;
+    const bool tapped = recording.size() < qsizetype(bytesPerMs) * shortestTalkMs;
     if (tapped || !heard) {
         m_quietStop = true;
         stop();
@@ -465,7 +523,7 @@ void App::finishTalking()
                       : i18n("The microphone gave no sound. Check System Settings > Sound: it may be muted."));
         return;
     }
-    recording.prepend(QByteArray(qsizetype(Recorder::rate) * 2 * leadMs / 1000, '\0'));
+    recording = rest(recording);
     m_clock.start();
     setState(State::Starting);
     if (!m_run.isRunning()) {
@@ -508,8 +566,16 @@ QString App::timing() const
         return QLocale().toString(double(ms) / 1000, 'f', 1);
     };
     const QString steps = i18n("First step after %1 s", seconds(m_firstStepMs));
-    return m_heardMs > 0 ? i18n("The microphone missed the first %1 s. Your words after %2 s. %3", seconds(m_recorder.missedMs()), seconds(m_heardMs), steps)
-                         : steps;
+    if (m_heardMs == 0) {
+        return steps;
+    }
+    const QString all = i18n("The microphone missed the first %1 s. Your words after %2 s. %3", seconds(m_recorder.missedMs()), seconds(m_heardMs), steps);
+    if (m_voice != VoiceOpenRouter) {
+        return all;
+    }
+    return all + u'\n'
+        + (m_heardLive ? i18n("OpenRouter heard your words while you talked.")
+                       : i18n("OpenRouter's live words were not there in time or not available to your account, so Whisper did it."));
 }
 
 QString App::speechSpec(bool hasKey) const
@@ -758,7 +824,7 @@ void App::startEngine(const QString &key)
     if (m_state == State::Unlocking) {
         setState(State::Starting);
     }
-    m_engine.ensure({model(), key.isEmpty() ? QString() : openRouterKey, key, speechSpec(!key.isEmpty()), m_voice == VoiceOff ? QString(anyLanguage) : m_language});
+    m_engine.ensure({model(), key.isEmpty() ? QString() : openRouterKey, key, speechSpec(!key.isEmpty()), m_voice == VoiceOff ? QString(anyLanguage) : m_language, m_prepareEarly && m_voice != VoiceOff && m_provider != Demo});
 }
 
 void App::startRun()
@@ -776,7 +842,8 @@ void App::startRun()
     options.act = m_runActs = acting();
     options.maxWidth = m_provider == Local ? localMaxWidth : 0;
     if (talking) {
-        m_run.prepare(options);
+        // Only while Freefall's own window is out of the picture.
+        m_run.prepare(options, m_prepareEarly && m_fromShortcut && looks());
     } else {
         m_run.start(options, std::exchange(m_request, {}), std::exchange(m_recording, {}));
     }

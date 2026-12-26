@@ -100,6 +100,11 @@ bool Recorder::hasSound() const
     return m_hasSound;
 }
 
+QByteArray Recorder::soFar() const
+{
+    return m_pcm;
+}
+
 qint64 Recorder::missedMs() const
 {
     return m_missedMs;

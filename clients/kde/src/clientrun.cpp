@@ -9,7 +9,7 @@
 
 namespace
 {
-constexpr int protocolVersion = 1; // applink::VERSION
+constexpr int protocolVersion = 2; // applink::VERSION
 constexpr int runSeconds = 1200; // a slow local model; the user has Stop
 constexpr int stopGraceMs = 1500;
 }
@@ -92,10 +92,15 @@ void ClientRun::start(const Options &options, const QString &text, const QByteAr
     request(text, recording);
 }
 
-void ClientRun::prepare(const Options &options)
+void ClientRun::prepare(const Options &options, bool early)
 {
     launch(options);
-    send({{QStringLiteral("type"), QStringLiteral("prepare")}});
+    send({{QStringLiteral("type"), QStringLiteral("prepare")}, {QStringLiteral("early"), early}});
+}
+
+void ClientRun::sound(const QByteArray &part)
+{
+    send({{QStringLiteral("type"), QStringLiteral("sound")}, {QStringLiteral("audio"), QString::fromLatin1(part.toBase64())}});
 }
 
 void ClientRun::request(const QString &text, const QByteArray &recording)
@@ -168,7 +173,9 @@ void ClientRun::handle(const QJsonObject &event)
     } else if (kind == QLatin1String("state")) {
         Q_EMIT stateChanged(text("state"));
     } else if (kind == QLatin1String("heard")) {
-        Q_EMIT heard(text("text"));
+        Q_EMIT heard(text("text"), event.value(QLatin1String("live")).toBool());
+    } else if (kind == QLatin1String("hearing")) {
+        Q_EMIT words(text("text"));
     } else if (kind == QLatin1String("step")) {
         Q_EMIT step(text("line"), event.value(QLatin1String("ok")).toBool(), text("error"));
     } else if (kind == QLatin1String("confirm")) {
