@@ -24,8 +24,12 @@ public:
     explicit ClientRun(QObject *parent = nullptr);
     ~ClientRun() override;
 
-    /// `request` as text, or as a recording (Recorder::rate) when it is spoken.
-    void start(const Options &options, const QString &request, const QByteArray &recording = {});
+    /// The request as text, or as a recording (Recorder::rate) when it is spoken.
+    void start(const Options &options, const QString &text, const QByteArray &recording = {});
+    /// The same in two parts: the client gets ready while the user talks, and
+    /// sends nothing of the screen before request().
+    void prepare(const Options &options);
+    void request(const QString &text, const QByteArray &recording = {});
     void answerConsent(bool accept);
     void answerConfirm(const QString &id, bool approve, bool allowTyping);
     /// Asks the client to stop, and ends it when it does not answer (a
@@ -53,6 +57,7 @@ Q_SIGNALS:
     void ended(const QString &outcome, const QString &message);
 
 private:
+    void launch(const Options &options);
     void send(const QJsonObject &control);
     void handle(const QJsonObject &event);
     void finish(const QString &outcome, const QString &message);

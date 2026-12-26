@@ -146,6 +146,27 @@ private Q_SLOTS:
         QCOMPARE(heard.first().first().toString(), u"open downloads"_s);
     }
 
+    void aPreparedRunGetsItsRequestLater()
+    {
+        QTemporaryDir dir;
+        ClientRun run;
+        QSignalSpy state(&run, &ClientRun::stateChanged);
+        QSignalSpy ended(&run, &ClientRun::ended);
+        run.prepare({.program = script(dir,
+                                       "read first\n"
+                                       "case \"$first\" in *prepare*) ;; *) exit 1 ;; esac\n"
+                                       "echo '{\"event\":\"state\",\"state\":\"ready\"}'\n"
+                                       "read request\n"
+                                       "case \"$request\" in *'\"audio\":\"AQID\"'*) ;; *) exit 1 ;; esac\n"
+                                       "echo '{\"event\":\"ended\",\"outcome\":\"done\",\"message\":\"\"}'\n"),
+                     .brainUrl = {},
+                     .token = {}});
+        QVERIFY(state.wait(5000));
+        run.request({}, QByteArrayLiteral("\1\2\3"));
+        QVERIFY(ended.wait(5000));
+        QCOMPARE(ended.first().first().toString(), u"done"_s);
+    }
+
     void theLevelFollowsTheVoice()
     {
         const auto tone = [](qint16 height) {

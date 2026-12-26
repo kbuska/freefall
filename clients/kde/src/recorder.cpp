@@ -25,6 +25,8 @@ Recorder::~Recorder()
 QString Recorder::start()
 {
     discard();
+    m_awake = false;
+    m_hasSound = false;
     const QAudioDevice device = QMediaDevices::defaultAudioInput();
     if (device.isNull()) {
         return i18n("No microphone was found. Check System Settings > Sound.");
@@ -78,6 +80,21 @@ bool Recorder::isRecording() const
     return m_source != nullptr;
 }
 
+bool Recorder::isAwake() const
+{
+    return m_awake;
+}
+
+bool Recorder::hasSound() const
+{
+    return m_hasSound;
+}
+
+void Recorder::warmUp()
+{
+    (void)QMediaDevices::defaultAudioInput();
+}
+
 qreal Recorder::level() const
 {
     return m_level;
@@ -106,6 +123,15 @@ void Recorder::read()
     m_pcm += chunk.first(std::min(chunk.size(), room));
     m_level = levelOf(chunk);
     Q_EMIT levelChanged();
+    // A device that is waking up sends exact silence at first. So does one
+    // with a noise filter in a quiet room, so a second of it is enough.
+    m_hasSound = m_hasSound || std::any_of(chunk.cbegin(), chunk.cend(), [](char byte) {
+                     return byte != 0;
+                 });
+    if (!m_awake && (m_hasSound || m_pcm.size() >= qsizetype(rate) * 2)) {
+        m_awake = true;
+        Q_EMIT awake();
+    }
 }
 
 void Recorder::close()

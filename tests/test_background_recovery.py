@@ -212,6 +212,10 @@ def test_recoverable_table_and_prompts():
     assert "Spotlight (cmd+space)" in app and "cmd+tab switches apps" not in app
     for platform in ("windows", "linux"):
         assert system_prompt(platform=platform, app_client=True) == system_prompt(platform=platform)
+    # A Linux client that runs `open` lines says so; the address bar is not the way to a page then.
+    linux = system_prompt(platform="linux", app_client=True, can_open=True)
+    assert 'open "https://' in linux and "open the app search" not in linux and "cmd+v" not in linux
+    assert system_prompt(platform="linux", can_open=True, guide=True) == system_prompt(platform="linux", guide=True)
     assert system_prompt(platform="macos", app_client=True, guide=True) == system_prompt(platform="macos", guide=True)
 
 

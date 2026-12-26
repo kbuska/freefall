@@ -9,6 +9,7 @@
 #include "speechmodel.h"
 
 #include <KSharedConfig>
+#include <QElapsedTimer>
 #include <QObject>
 #include <QStringList>
 
@@ -38,6 +39,8 @@ class App : public QObject
     Q_PROPERTY(QString talkShortcut READ talkShortcut NOTIFY voiceChanged)
     /// The microphone is open.
     Q_PROPERTY(bool listening READ listening NOTIFY listeningChanged)
+    /// It delivers sound: what the user says now is recorded.
+    Q_PROPERTY(bool hearing READ hearing NOTIFY signChanged)
     Q_PROPERTY(qreal level READ level NOTIFY levelChanged)
     /// What the sign above all windows says; empty: no sign.
     Q_PROPERTY(QString signText READ signText NOTIFY signChanged)
@@ -79,6 +82,7 @@ public:
     QString talkShortcut() const;
     void setTalkShortcut(const QString &keys);
     bool listening() const;
+    bool hearing() const;
     qreal level() const;
     QString signText() const;
     bool busy() const;
@@ -91,7 +95,8 @@ public:
 
     Q_INVOKABLE void send(const QString &request);
     /// Push to talk: the microphone is open from one to the other.
-    Q_INVOKABLE void startTalking();
+    /// `fromWindow`: with the button in the window, which has to stay then.
+    Q_INVOKABLE void startTalking(bool fromWindow = false);
     Q_INVOKABLE void stopTalking();
     Q_INVOKABLE void answerConsent(bool accept);
     Q_INVOKABLE void answerConfirm(bool approve, bool allowTyping = false);
@@ -121,12 +126,18 @@ Q_SIGNALS:
     void hideRequested();
 
 private:
-    enum class State { Idle, Unlocking, Starting, Consent, Opening, Looking, Transcribing, Thinking, Confirm, Stopping };
+    enum class State { Idle, Listening, Unlocking, Starting, Consent, Opening, Looking, Transcribing, Thinking, Confirm, Stopping };
 
     void setState(State state);
     /// A request as text, or as a recording.
     void begin(const QString &text, const QByteArray &recording);
+    /// Get the key and the engine for the request that begins or is spoken now.
+    void getReady();
+    void finishTalking();
+    void closeMicrophone();
+    void clientState(const QString &state);
     QString speechSpec(bool hasKey) const;
+    QString timing() const;
     void needSetting(const QString &why);
     void startEngine(const QString &key);
     void startRun();
@@ -150,6 +161,12 @@ private:
     int m_requests = 0; ///< tells a request from the one before it
     QString m_request; ///< waiting for the key or the engine
     QByteArray m_recording; ///< the same, for a spoken request
+    bool m_spoken = false; ///< this request, and it is not text yet
+    QString m_clientState; ///< what the client said while the user talked
+    bool m_quietStop = false; ///< a tap on the talk key is no request to report on
+    QElapsedTimer m_clock; ///< since the user let go of the key or pressed Ask
+    qint64 m_heardMs = 0;
+    qint64 m_firstStepMs = 0;
     QString m_keyMessage;
     QStringList m_recipients;
     QString m_lastError;

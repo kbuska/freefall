@@ -13,6 +13,7 @@
 //! ```text
 //! {"type":"request","text":"open the downloads folder"}
 //! {"type":"request","audio":"<base64 of PCM16, mono, 24 kHz>"}
+//! {"type":"prepare"}
 //! {"type":"consent","accept":true}
 //! {"type":"confirm","id":"...","approve":true,"allow_typing":false}
 //! {"type":"stop"}
@@ -21,6 +22,10 @@
 //! Client to app (`event` names the kind, the full list is in
 //! `clients/README.md`): `hello`, `session`, `state`, `heard`, `step`,
 //! `confirm`, `say`, `note`, `error`, `ended`. `ended` is always the last line.
+//!
+//! `prepare` may come first, when the user starts to talk: the client asks for
+//! consent and opens the screen, says `ready`, and sends nothing of it before
+//! the `request` follows.
 //!
 //! `--mode drive` clicks and types for real. An app passes it only while the
 //! user has turned that on, and shows its Stop button or shortcut meanwhile.
@@ -82,6 +87,8 @@ pub enum Control {
         #[serde(default)]
         audio: String,
     },
+    /// A request follows: get ready for it.
+    Prepare,
     Consent {
         accept: bool,
     },
@@ -178,6 +185,8 @@ struct Inbox {
     stopped: Cell<bool>,
     /// The last answer to a confirmation: id, approve, allow_typing.
     answer: RefCell<Option<(String, bool, bool)>>,
+    /// The request that came after `prepare`: text, audio.
+    request: RefCell<Option<(String, String)>>,
 }
 
 impl Inbox {
@@ -191,6 +200,22 @@ impl Inbox {
         c
     }
 
+    /// The answer to the consent question. A prepared request can come before
+    /// it: the user let go of the talk key and then answers.
+    fn wait_consent(&self) -> bool {
+        loop {
+            match self.wait() {
+                Control::Consent { accept } => return accept,
+                Control::Request { text, audio } => self.keep(text, audio),
+                _ => return false,
+            }
+        }
+    }
+
+    fn keep(&self, text: String, audio: String) {
+        self.request.borrow_mut().get_or_insert((text, audio));
+    }
+
     /// Whether the app asked to stop, without waiting.
     fn poll(&self) -> bool {
         while !self.stopped.get() {
@@ -201,7 +226,8 @@ impl Inbox {
                     approve,
                     allow_typing,
                 }) => *self.answer.borrow_mut() = Some((id, approve, allow_typing)),
-                Ok(_) => {} // a second request or a late answer: this run has its own
+                Ok(Control::Request { text, audio }) => self.keep(text, audio),
+                Ok(_) => {} // a late answer
                 Err(TryRecvError::Empty) => break,
             }
         }
@@ -231,6 +257,7 @@ pub fn serve(
         rx,
         stopped: Cell::new(false),
         answer: RefCell::default(),
+        request: RefCell::default(),
     });
     emit(
         &out,
@@ -257,7 +284,8 @@ fn run(
     open: impl FnOnce() -> Result<Opened, String>,
 ) -> Result<Outcome, String> {
     let request = match inbox.wait() {
-        Control::Request { text, audio } => Request::new(text, &audio)?,
+        Control::Request { text, audio } => Some(Request::new(text, &audio)?),
+        Control::Prepare => None,
         Control::Stop => return Ok(Outcome::Stopped),
         _ => return Err("the first line must be a request".into()),
     };
@@ -269,7 +297,7 @@ fn run(
         mode: Mode::DryRun,
         ..a.clone()
     };
-    let (probe, created) = connect(client_name, &ask_only, fakes::backends(None).0, fakes_scope())?;
+    let (probe, created) = connect(client_name, &ask_only, fakes::backends(None).0, fakes_scope(), false)?;
     let recipients = recipients(a, &created);
     emit(
         out,
@@ -301,7 +329,7 @@ fn run(
         },
         None => fakes_scope(),
     };
-    let (mut c, created) = connect(client_name, a, opened.backends, scope)?;
+    let (mut c, created) = connect(client_name, a, opened.backends, scope, opened.opener.is_some())?;
     // The same question for the session that gets the frames: answered already
     // unless the brain changed its recipients in between.
     if let Some(gate) = &mut gate
@@ -313,9 +341,34 @@ fn run(
     if let Some(opener) = opened.opener {
         c.set_opener(opener);
     }
+    let request = match request {
+        Some(request) => request,
+        None => {
+            emit(out, json!({"event": "state", "state": "ready"}));
+            match wait_for_request(&mut c, inbox)? {
+                Some(request) => request,
+                None => return Ok(Outcome::Stopped),
+            }
+        }
+    };
     let outcome = work(&mut c, a, &request, inbox, out);
     c.release_input();
     outcome
+}
+
+/// The request a `prepare` announced, or None when the user stops instead. The
+/// session is kept alive meanwhile, and no frame is sent.
+fn wait_for_request(c: &mut Client<WsTransport>, inbox: &Inbox) -> Result<Option<Request>, String> {
+    loop {
+        c.poll_user()?;
+        if c.stopped() {
+            return Ok(None);
+        }
+        if let Some((text, audio)) = inbox.request.take() {
+            return Request::new(text, &audio).map(Some);
+        }
+        c.pump(Duration::from_millis(20))?;
+    }
 }
 
 fn fakes_scope() -> CaptureScope {
@@ -327,6 +380,7 @@ fn connect(
     a: &Args,
     backends: Backends,
     scope: CaptureScope,
+    can_open: bool,
 ) -> Result<(Client<WsTransport>, SessionCreated), String> {
     let mut cfg = ClientConfig::new(client_name);
     cfg.owner_token = owner::from_env(&a.brain);
@@ -335,6 +389,7 @@ fn connect(
     cfg.drive_consent = a.mode == Mode::Drive;
     cfg.confirm = ConfirmPolicy::Ask;
     cfg.scope = scope;
+    cfg.can_open = can_open;
     cfg.hide_password_managers = !a.show_password_managers;
     let mut c = Client::new(cfg, WsTransport::connect(&a.brain, CONNECT)?, backends);
     let created = c.start(CONNECT)?;
@@ -352,10 +407,7 @@ fn recipients(a: &Args, created: &SessionCreated) -> Vec<String> {
 fn consent_gate(path: Option<PathBuf>, yes: bool, inbox: Rc<Inbox>, out: Out) -> Gate {
     let ask = move |_question: &str| {
         emit(&out, json!({"event": "state", "state": "waiting_for_consent"}));
-        match inbox.wait() {
-            Control::Consent { accept: true } => Some("y".to_string()),
-            _ => Some("n".to_string()),
-        }
+        Some(if inbox.wait_consent() { "y" } else { "n" }.to_string())
     };
     Gate::new(path, yes, Box::new(ask))
 }
@@ -841,6 +893,23 @@ mod tests {
     }
 
     #[test]
+    fn a_prepared_run_opens_the_screen_and_sends_nothing_before_the_request() {
+        const PREPARE: &str = r#"{"type":"prepare"}"#;
+        let file = consent_file("prepare");
+        // The request may come before the answer about the recipients.
+        let asked = served(vec![done()], &[PREPARE, REQUEST, YES], Some(file.clone()), true);
+        assert_eq!(asked.outcome, Outcome::Done, "{:?}", asked.events);
+        assert_eq!(asked.named("state").iter().filter(|e| e["state"] == "ready").count(), 1);
+        let no = served(vec![done()], &[PREPARE, REQUEST, NO], None, true);
+        assert_eq!((no.outcome, no.opened), (Outcome::Declined, false));
+
+        let stopped = served(vec![done()], &[PREPARE], Some(file.clone()), false);
+        assert_eq!(stopped.outcome, Outcome::Stopped);
+        assert!(stopped.frames.iter().all(|n| *n == 0), "{:?}", stopped.frames);
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
     fn a_refused_request_ends_with_the_brains_words() {
         let file = consent_file("refused");
         let e = json!({"code": "missing_key", "message": "No key for OpenRouter."});
@@ -917,6 +986,7 @@ mod tests {
             rx,
             stopped: Cell::new(false),
             answer: RefCell::default(),
+            request: RefCell::default(),
         });
         let mut monitor = user_monitor(inbox, Box::new(Vec::new));
         assert!(monitor().is_empty());

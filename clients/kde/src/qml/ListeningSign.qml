@@ -28,7 +28,7 @@ Window {
         color: Kirigami.Theme.backgroundColor
         radius: height / 2
         border.width: 2
-        border.color: sign.app.listening ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
+        border.color: sign.app.hearing ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
 
         RowLayout {
             id: content
@@ -41,7 +41,7 @@ Window {
                 Layout.preferredHeight: Kirigami.Units.iconSizes.medium
                 source: "audio-input-microphone-symbolic"
                 isMask: true
-                color: sign.app.listening ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
+                color: sign.app.hearing ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
             }
             ColumnLayout {
                 spacing: Kirigami.Units.smallSpacing
@@ -54,7 +54,7 @@ Window {
                 Rectangle {
                     Layout.fillWidth: true
                     implicitHeight: Kirigami.Units.smallSpacing
-                    visible: sign.app.listening
+                    visible: sign.app.hearing
                     radius: height / 2
                     color: Kirigami.ColorUtils.tintWithAlpha(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.2)
 

@@ -49,7 +49,7 @@ QStringList ClientRun::arguments(const Options &options)
     return args;
 }
 
-void ClientRun::start(const Options &options, const QString &request, const QByteArray &recording)
+void ClientRun::launch(const Options &options)
 {
     Q_ASSERT(!m_process);
     m_stopping = false;
@@ -82,9 +82,25 @@ void ClientRun::start(const Options &options, const QString &request, const QByt
         finish(QStringLiteral("failed"), why.isEmpty() ? i18n("Freefall's Linux client stopped unexpectedly.") : why);
     });
     m_process->start(options.program, arguments(options));
+}
+
+void ClientRun::start(const Options &options, const QString &text, const QByteArray &recording)
+{
+    launch(options);
+    request(text, recording);
+}
+
+void ClientRun::prepare(const Options &options)
+{
+    launch(options);
+    send({{QStringLiteral("type"), QStringLiteral("prepare")}});
+}
+
+void ClientRun::request(const QString &text, const QByteArray &recording)
+{
     QJsonObject first{{QStringLiteral("type"), QStringLiteral("request")}};
     if (recording.isEmpty()) {
-        first.insert(QStringLiteral("text"), request);
+        first.insert(QStringLiteral("text"), text);
     } else {
         first.insert(QStringLiteral("audio"), QString::fromLatin1(recording.toBase64()));
     }

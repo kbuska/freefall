@@ -213,6 +213,7 @@ The app writes:
 |---|---|
 | `{"type":"request","text":"..."}` | first line: what the user asked (not an argument, because other users can read a command line) |
 | `{"type":"request","audio":"..."}` | instead of text: a push to talk recording, base64 of 16-bit mono samples at 24 kHz, at most 120 s. The brain needs a speech-to-text (`freefall serve --stt`) |
+| `{"type":"prepare"}` | optional first line, when the user starts to talk: ask for consent and open the screen now, and wait for the request. Nothing of the screen is sent before it |
 | `{"type":"consent","accept":true}` | the answer to `waiting_for_consent` |
 | `{"type":"confirm","id":"...","approve":true,"allow_typing":false}` | the answer to a `confirm` event; `allow_typing` types plain text without asking for the rest of this request |
 | `{"type":"stop"}` | stop everything, like Esc twice; so does the end of stdin |
@@ -223,7 +224,7 @@ The client writes:
 |---|---|
 | `hello` | `version` (1), `client`, `mode` |
 | `session` | `brain`, `provider`, `verified`, `recipients` (who gets the screen; empty: it stays on this computer) |
-| `state` | `state`: `waiting_for_consent`, `opening_screen`, `looking`, `transcribing` (after `audio`), `thinking` |
+| `state` | `state`: `waiting_for_consent`, `opening_screen`, `ready` (after `prepare`), `looking`, `transcribing` (after `audio`), `thinking` |
 | `heard` | `text`: what the brain made of the recording |
 | `step` | `id`, `line` (the command, typed text included: show it, never log it), `ok`, `error` |
 | `confirm` | `id`, `summary` (the command and why it asks), `seconds` until no answer is a no, `typing` (plain text for a field nothing could read, maybe a password field) |

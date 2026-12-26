@@ -30,13 +30,21 @@ public:
     QByteArray stop();
     void discard();
     bool isRecording() const;
+    /// The device is awake: what the user says now is recorded.
+    bool isAwake() const;
+    /// It delivered something else than exact silence.
+    bool hasSound() const;
     /// How loud it is right now, 0 to 1.
     qreal level() const;
 
+    /// Loads the audio system, which takes a moment the first time. The
+    /// microphone stays closed.
+    static void warmUp();
     static qreal levelOf(const QByteArray &pcm);
 
 Q_SIGNALS:
     void levelChanged();
+    void awake();
     /// maxSeconds are over; the owner calls stop().
     void full();
     /// The microphone went away. Nothing is kept.
@@ -51,4 +59,6 @@ private:
     QByteArray m_pcm;
     QTimer m_limit;
     qreal m_level = 0;
+    bool m_awake = false;
+    bool m_hasSound = false;
 };

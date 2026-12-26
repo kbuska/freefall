@@ -66,7 +66,7 @@ Item {
             id: hover
         }
         Controls.ToolTip.text: row.detail
-        Controls.ToolTip.visible: hover.hovered && row.kind === Messages.Step && row.detail !== row.text
+        Controls.ToolTip.visible: hover.hovered && row.detail.length > 0 && row.detail !== row.text && !row.isError
         Controls.ToolTip.delay: Kirigami.Units.toolTipDelay
     }
 }

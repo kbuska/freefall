@@ -162,14 +162,14 @@ Kirigami.ApplicationWindow {
                 Controls.Button {
                     id: talk
 
-                    visible: !root.app.busy
+                    visible: !root.app.busy || root.app.listening
                     icon.name: "audio-input-microphone"
                     text: i18n("Hold to talk")
                     display: Controls.AbstractButton.IconOnly
                     highlighted: root.app.listening
                     // The field gets the focus back when the window does;
                     // Space on this button works like the mouse.
-                    onPressed: root.app.startTalking()
+                    onPressed: root.app.startTalking(true)
                     onReleased: root.app.stopTalking()
                     onCanceled: root.app.stopTalking()
                     Controls.ToolTip.text: root.app.talkShortcut.length > 0
@@ -182,7 +182,7 @@ Kirigami.ApplicationWindow {
                     id: send
 
                     visible: !root.app.busy
-                    enabled: field.text.trim().length > 0 && !root.app.listening
+                    enabled: field.text.trim().length > 0
                     icon.name: "document-send"
                     text: i18n("Ask")
                     onClicked: {
@@ -193,7 +193,7 @@ Kirigami.ApplicationWindow {
                     }
                 }
                 Controls.Button {
-                    visible: root.app.busy
+                    visible: root.app.busy && !root.app.listening
                     icon.name: "process-stop"
                     text: i18n("Stop")
                     onClicked: root.app.stop()
