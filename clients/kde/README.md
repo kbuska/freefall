@@ -73,6 +73,12 @@ language, Whisper guesses one for every recording and is often wrong for a
 short one. If words go missing, hover over the last line of a request: it says
 how much the microphone missed and how long each part took.
 
+## Install on Fedora KDE
+
+With the package, `sudo dnf install ./freefall-kde-*.x86_64.rpm` is all.
+[packaging/fedora](../../packaging/fedora/README.md) says how to build one, and
+how to move to it from an install from source.
+
 ## Install from source on Fedora KDE
 
 ```bash
@@ -89,7 +95,7 @@ client in this folder, so keep the folder where it is (or run `make
 kde-install` again after moving it). It needs Qt 6.6 and KDE Frameworks 6.8
 or later.
 
-To remove it: `xargs rm < clients/kde/build/install_manifest.txt`.
+To remove it: `make kde-uninstall`. Settings and the saved key stay.
 
 ## First run
 

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>ai.freefall.app</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Freefall</name>
+  <summary>Ask for something on your screen, with any model</summary>
+  <developer id="run.freefall">
+    <name>Freefall contributors</name>
+  </developer>
+  <description>
+    <p>
+      Type or say what you want. Freefall looks at your screen with the model you
+      picked and lists the steps it would take. Turn on “Click and type for me”
+      and it does them.
+    </p>
+    <ul>
+      <li>Any OpenRouter model that reads images, or a model on this computer</li>
+      <li>Your key is kept in KWallet</li>
+      <li>It says who will get a picture of your screen before it takes one</li>
+      <li>A stop key that works everywhere: Meta+Shift+Esc</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">ai.freefall.app.desktop</launchable>
+  <url type="homepage">https://github.com/kbuska/freefall</url>
+  <categories>
+    <category>Utility</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+</component>

@@ -98,7 +98,7 @@ void SpeechModel::run(const QString &action)
     });
     const auto done = [this](bool ok) {
         if (!ok && m_problem.isEmpty()) {
-            m_problem = i18n("The speech model could not be set up. Run “make kde-install” in the Freefall folder.");
+            m_problem = i18n("The speech model could not be set up. Check the internet connection and try again.");
         }
         end();
         Q_EMIT changed();
@@ -126,7 +126,7 @@ void SpeechModel::read(const QString &line)
     } else if (line.startsWith(QLatin1String("error "))) {
         m_problem = line.mid(6);
     } else if (line == QLatin1String("needs-runtime") || line == QLatin1String("unavailable")) {
-        m_problem = i18n("This part of Freefall is not installed yet. Run “make kde-install” in the Freefall folder.");
+        m_problem = i18n("This part of Freefall is missing. Install Freefall again.");
     } else if (line == QLatin1String("ready") || line == m_spec + QLatin1String(" ready")) {
         m_ready = true;
     } else if (line == QLatin1String("missing") || line == m_spec + QLatin1String(" missing")) {
