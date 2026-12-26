@@ -95,3 +95,16 @@ def test_models_cli_can_list_models_without_a_writable_cache(tmp_path, monkeypat
     assert result["models"][0]["id"] == "available"
     assert result["source"] == "network (cache write failed)"
     assert (tmp_path / "catalog").read_text() == "occupied"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+def test_the_first_catalog_makes_a_data_folder_the_brain_accepts(tmp_path):
+    # A model picker lists models before any brain ran. With a group umask the
+    # folder was group-writable, and `serve` then refused to start.
+    home = tmp_path / ".freefall"
+    before = os.umask(0o002)
+    try:
+        refresh(Config(data_dir=str(home)), "first")
+    finally:
+        os.umask(before)
+    assert home.stat().st_mode & 0o077 == 0

@@ -22,6 +22,8 @@ help:
 	@echo "make test-all    brain, macOS, Windows and Linux clients, protocol (clients/MONOREPO.md)"
 	@echo "make check-windows  type-check the real Windows backends from any OS (rustup target add x86_64-pc-windows-msvc)"
 	@echo "make check-linux type-check the Linux client for x86_64 Linux from any OS (rustup target)"
+	@echo "make kde         Freefall for KDE Plasma: brain, Linux client and window (clients/kde/README.md)"
+	@echo "make kde-install same, then install the window for this user (~/.local)"
 	@echo "make ci          the merge gate: lint, schema, tests with coverage, Rust, Swift, security (what CI runs)"
 	@echo "make fmt         format Python (ruff) and Rust (cargo fmt), and apply safe lint fixes"
 	@echo "make clean       remove .venv and build output"
@@ -160,6 +162,31 @@ e2e-linux: venv
 # Linux x86_64 only: builds .scratch/appimage/Freefall-x86_64.AppImage. Never publishes.
 appimage-linux:
 	clients/linux/packaging/build-appimage.sh
+
+# Freefall for KDE Plasma, for the distribution this runs on. Its brain is .venv
+# and its client clients/target/release, recorded in the app as make app does.
+# Python from uv: the pinned dependencies have no wheels yet for the newest
+# Python a distribution ships (3.15 on Fedora 45).
+KDE_BUILD := clients/kde/build
+KDE_PREFIX ?= $(HOME)/.local
+.PHONY: kde kde-brain kde-install test-kde
+
+kde-brain:
+	@command -v uv >/dev/null 2>&1 || { echo "uv is missing: see clients/kde/README.md"; exit 1; }
+	@[ -x $(PY) ] || uv venv --quiet --python ">=3.12,<3.14" .venv
+	uv pip install --quiet --python $(PY) -e .
+
+kde: kde-brain
+	cargo build --locked --release --manifest-path $(CLIENTS) -p freefall-linux --features freefall-linux/pipewire
+	cmake -S clients/kde -B $(KDE_BUILD) -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_PREFIX="$(KDE_PREFIX)"
+	cmake --build $(KDE_BUILD) --parallel
+
+kde-install: kde
+	cmake --install $(KDE_BUILD)
+	@echo "Installed. Open Freefall from the application launcher, or run $(KDE_PREFIX)/bin/freefall-kde"
+
+test-kde:
+	QT_QPA_PLATFORM=offscreen ctest --test-dir $(KDE_BUILD) --output-on-failure
 
 test-macos:
 	app/scripts/test.sh

@@ -1,0 +1,154 @@
+import QtQuick
+import QtQuick.Controls as Controls
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import ai.freefall.kde.app
+
+Kirigami.ApplicationWindow {
+    id: root
+
+    required property App app
+
+    title: i18n("Freefall")
+    width: Kirigami.Units.gridUnit * 24
+    height: Kirigami.Units.gridUnit * 34
+    minimumWidth: Kirigami.Units.gridUnit * 18
+    minimumHeight: Kirigami.Units.gridUnit * 20
+
+    function openSettings() {
+        if (pageStack.layers.depth === 1) {
+            pageStack.layers.push(Qt.resolvedUrl("SettingsPage.qml"), { app: root.app });
+        }
+    }
+
+    Connections {
+        target: root.app
+        function onSettingsNeeded() {
+            root.openSettings();
+        }
+        function onStateChanged() {
+            // The consent buttons had the focus and are gone now.
+            if (!root.app.askingConsent && root.active && root.pageStack.layers.depth === 1) {
+                field.forceActiveFocus();
+            }
+        }
+    }
+
+    pageStack.initialPage: Kirigami.ScrollablePage {
+        id: page
+
+        title: i18n("Freefall")
+
+        actions: [
+            Kirigami.Action {
+                text: root.app.modelLabel
+                icon.name: "configure"
+                tooltip: i18n("Settings: model and key")
+                shortcut: StandardKey.Preferences
+                enabled: !root.app.busy
+                onTriggered: root.openSettings()
+            },
+            Kirigami.Action {
+                text: i18n("Clear")
+                icon.name: "edit-clear-history"
+                displayHint: Kirigami.DisplayHint.AlwaysHide
+                enabled: !root.app.busy && root.app.messages.count > 0
+                onTriggered: root.app.messages.clear()
+            }
+        ]
+
+        ListView {
+            id: list
+
+            model: root.app.messages
+            spacing: Kirigami.Units.smallSpacing
+            topMargin: Kirigami.Units.largeSpacing
+            bottomMargin: Kirigami.Units.largeSpacing
+            onCountChanged: Qt.callLater(positionViewAtEnd)
+            delegate: MessageDelegate {}
+
+            Kirigami.PlaceholderMessage {
+                anchors.centerIn: parent
+                width: parent.width - Kirigami.Units.gridUnit * 4
+                visible: list.count === 0
+                icon.name: "ai.freefall.app"
+                text: i18n("What do you want to do?")
+                explanation: i18n("Freefall looks at your screen and lists the steps it would take. It doesn't click or type anything yet.")
+            }
+        }
+
+        footer: ColumnLayout {
+            spacing: 0
+
+            ConsentCard {
+                Layout.fillWidth: true
+                Layout.margins: Kirigami.Units.largeSpacing
+                visible: root.app.askingConsent
+                app: root.app
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: Kirigami.Units.largeSpacing
+                Layout.rightMargin: Kirigami.Units.largeSpacing
+                Layout.topMargin: Kirigami.Units.smallSpacing
+                visible: root.app.busy && !root.app.askingConsent
+                spacing: Kirigami.Units.smallSpacing
+
+                Controls.BusyIndicator {
+                    Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                    Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                    running: visible
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    text: root.app.status
+                    elide: Text.ElideRight
+                    color: Kirigami.Theme.disabledTextColor
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.margins: Kirigami.Units.largeSpacing
+                spacing: Kirigami.Units.smallSpacing
+
+                Controls.TextField {
+                    id: field
+
+                    Layout.fillWidth: true
+                    focus: true
+                    placeholderText: i18n("Ask for something on your screen")
+                    Accessible.name: placeholderText
+                    onAccepted: send.clicked()
+                }
+                Controls.Button {
+                    id: send
+
+                    visible: !root.app.busy
+                    enabled: field.text.trim().length > 0
+                    icon.name: "document-send"
+                    text: i18n("Ask")
+                    onClicked: {
+                        if (enabled && !root.app.busy) {
+                            root.app.send(field.text);
+                            field.clear();
+                        }
+                    }
+                }
+                Controls.Button {
+                    visible: root.app.busy
+                    icon.name: "process-stop"
+                    text: i18n("Stop")
+                    onClicked: root.app.stop()
+                }
+            }
+        }
+    }
+
+    onActiveChanged: {
+        if (active && pageStack.layers.depth === 1) {
+            field.forceActiveFocus();
+        }
+    }
+}

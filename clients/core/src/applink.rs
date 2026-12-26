@@ -1,0 +1,648 @@
+//! A client a desktop app drives over its stdin and stdout, one JSON object
+//! per line. It is toolkit-neutral on purpose: the KDE app (`clients/kde`)
+//! uses it, and a GTK, Tauri or terminal shell can use the same thing. The
+//! app draws; everything that decides what is captured, sent or posted stays
+//! here and in the session.
+//!
+//! One process serves one request, so the screen is shared only while a
+//! request runs. The request comes on stdin, not in the arguments: other
+//! users on the computer can read a process's command line.
+//!
+//! App to client:
+//!
+//! ```text
+//! {"type":"request","text":"open the downloads folder"}
+//! {"type":"consent","accept":true}
+//! {"type":"stop"}
+//! ```
+//!
+//! Client to app (`event` names the kind, the full list is in
+//! `clients/README.md`): `hello`, `session`, `consent`, `state`, `step`,
+//! `say`, `note`, `error`, `ended`. `ended` is always the last line.
+//!
+//! Nothing on the screen is opened (on Wayland, not even the screen-share
+//! dialog) before the user accepted the recipients. The end of stdin is a
+//! stop: a client never outlives the app that shows its Stop button.
+//!
+//! `step` lines carry the command as written, typed text included, because
+//! the user is there to check it. An app shows them and must not log them.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::io::BufRead;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::backend::Backends;
+use crate::consent::Gate;
+use crate::disclosure;
+use crate::fakes;
+use crate::lines;
+use crate::owner;
+use crate::privacy::{CaptureScope, TargetBinding};
+use crate::protocol::{BrainEvent, SessionCreated};
+use crate::runner::{Args, REFUSED_REQUEST};
+use crate::safety::{UserEvent, UserEventKind};
+use crate::session::{Client, ClientConfig, UserMonitor};
+use crate::transport::WsTransport;
+
+/// The version of this line protocol, in `hello`.
+pub const VERSION: u32 = 1;
+
+/// One line to the app.
+pub type Event = Value;
+
+const CONNECT: Duration = Duration::from_secs(5);
+const FRAME_EVERY: Duration = Duration::from_secs(1);
+
+/// What the app sends.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Control {
+    Request { text: String },
+    Consent { accept: bool },
+    Stop,
+}
+
+/// How a run ended, as `outcome` in `ended`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcome {
+    Done,
+    Stopped,
+    /// The user did not accept the recipients: no screen was opened.
+    Declined,
+    TimedOut,
+    Failed(String),
+}
+
+impl Outcome {
+    fn name(&self) -> &'static str {
+        match self {
+            Outcome::Done => "done",
+            Outcome::Stopped => "stopped",
+            Outcome::Declined => "declined",
+            Outcome::TimedOut => "timed_out",
+            Outcome::Failed(_) => "failed",
+        }
+    }
+
+    pub fn exit_code(&self) -> i32 {
+        i32::from(matches!(self, Outcome::TimedOut | Outcome::Failed(_)))
+    }
+}
+
+/// The screen, once the user said yes: what [`serve`] opens for the run.
+pub struct Opened {
+    pub backends: Backends,
+    /// The app instance `--private` binds to.
+    pub target: TargetBinding,
+    /// Stops the desktop provides next to the app's own Stop.
+    pub user_events: UserMonitor,
+}
+
+/// Read controls from `input` into `tx` until it ends. The end, or a line
+/// that is not a control, is a stop: what the app meant is not known.
+pub fn read_controls(input: impl BufRead, tx: Sender<Control>) {
+    for line in input.lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let control = serde_json::from_str(&line).unwrap_or(Control::Stop);
+        if tx.send(control).is_err() {
+            return;
+        }
+    }
+    let _ = tx.send(Control::Stop);
+}
+
+/// The app's side of the pipe, shared by the consent question and the
+/// session's user monitor.
+struct Inbox {
+    rx: Receiver<Control>,
+    stopped: Cell<bool>,
+}
+
+impl Inbox {
+    /// The next control; a stop, or an app that is gone, is `Stop` from then on.
+    fn wait(&self) -> Control {
+        if self.stopped.get() {
+            return Control::Stop;
+        }
+        let c = self.rx.recv().unwrap_or(Control::Stop);
+        self.stopped.set(c == Control::Stop);
+        c
+    }
+
+    /// Whether the app asked to stop, without waiting.
+    fn poll(&self) -> bool {
+        while !self.stopped.get() {
+            match self.rx.try_recv() {
+                Ok(Control::Stop) | Err(TryRecvError::Disconnected) => self.stopped.set(true),
+                Ok(_) => {} // a second request or a late answer: this run has its own
+                Err(TryRecvError::Empty) => break,
+            }
+        }
+        self.stopped.get()
+    }
+}
+
+type Out = Rc<RefCell<dyn FnMut(Value)>>;
+
+fn emit(out: &Out, v: Value) {
+    (out.borrow_mut())(v);
+}
+
+/// Serve one request. `open` builds the screen backends and runs only after
+/// the yes; `consent_file` keeps the accepted recipients (None for `--fake`
+/// runs, which send the fixture frame and do not ask).
+pub fn serve(
+    client_name: &str,
+    a: &Args,
+    rx: Receiver<Control>,
+    out: impl FnMut(Value) + 'static,
+    consent_file: Option<PathBuf>,
+    open: impl FnOnce() -> Result<Opened, String>,
+) -> Outcome {
+    let out: Out = Rc::new(RefCell::new(out));
+    let inbox = Rc::new(Inbox {
+        rx,
+        stopped: Cell::new(false),
+    });
+    emit(
+        &out,
+        json!({"event": "hello", "version": VERSION, "client": client_name, "mode": a.mode.as_str()}),
+    );
+    let outcome = run(client_name, a, &inbox, &out, consent_file, open).unwrap_or_else(Outcome::Failed);
+    let message = match &outcome {
+        Outcome::Failed(why) => why.as_str(),
+        _ => "",
+    };
+    emit(
+        &out,
+        json!({"event": "ended", "outcome": outcome.name(), "message": message}),
+    );
+    outcome
+}
+
+fn run(
+    client_name: &str,
+    a: &Args,
+    inbox: &Rc<Inbox>,
+    out: &Out,
+    consent_file: Option<PathBuf>,
+    open: impl FnOnce() -> Result<Opened, String>,
+) -> Result<Outcome, String> {
+    let text = match inbox.wait() {
+        Control::Request { text } if !text.trim().is_empty() => text,
+        Control::Stop => return Ok(Outcome::Stopped),
+        _ => return Err("the first line must be a request with text".into()),
+    };
+    let mut gate = (!a.fake).then(|| consent_gate(consent_file, a.yes, inbox.clone(), out.clone()));
+
+    // First without a screen: the fake backends only fill in the session, and
+    // no frame is sent. The brain says who receives what, and the user answers.
+    let (probe, created) = connect(client_name, a, fakes::backends(None).0, fakes_scope())?;
+    let recipients = recipients(a, &created);
+    emit(
+        out,
+        json!({
+            "event": "session",
+            "brain": created.brain,
+            "provider": created.provider,
+            "verified": probe.cfg.owner_token.is_some(),
+            "recipients": recipients,
+        }),
+    );
+    if let Some(gate) = &mut gate
+        && let Some(end) = ask(gate, &recipients, inbox)?
+    {
+        return Ok(end);
+    }
+    drop(probe);
+    if inbox.poll() {
+        return Ok(Outcome::Stopped);
+    }
+
+    emit(out, json!({"event": "state", "state": "opening_screen"}));
+    let opened = open()?;
+    let scope = match &a.private {
+        Some(name) => CaptureScope::Private {
+            display: 1,
+            binding: opened.target,
+            name: name.clone(),
+        },
+        None => fakes_scope(),
+    };
+    let (mut c, created) = connect(client_name, a, opened.backends, scope)?;
+    // The same question for the session that gets the frames: answered already
+    // unless the brain changed its recipients in between.
+    if let Some(gate) = &mut gate
+        && let Some(end) = ask(gate, &self::recipients(a, &created), inbox)?
+    {
+        return Ok(end);
+    }
+    c.set_user_monitor(user_monitor(inbox.clone(), opened.user_events));
+    let outcome = work(&mut c, a, &text, out);
+    c.release_input();
+    outcome
+}
+
+fn fakes_scope() -> CaptureScope {
+    CaptureScope::FullScreen { display: 1 }
+}
+
+fn connect(
+    client_name: &str,
+    a: &Args,
+    backends: Backends,
+    scope: CaptureScope,
+) -> Result<(Client<WsTransport>, SessionCreated), String> {
+    let mut cfg = ClientConfig::new(client_name);
+    cfg.owner_token = owner::from_env(&a.brain);
+    cfg.mode = a.mode;
+    cfg.scope = scope;
+    cfg.hide_password_managers = !a.show_password_managers;
+    let mut c = Client::new(cfg, WsTransport::connect(&a.brain, CONNECT)?, backends);
+    let created = c.start(CONNECT)?;
+    Ok((c, created))
+}
+
+fn recipients(a: &Args, created: &SessionCreated) -> Vec<String> {
+    let mut r = disclosure::recipients(created, &disclosure::env_base_url);
+    r.extend(disclosure::brain_recipient(&a.brain));
+    r
+}
+
+/// The terminal's consent gate with the app as the one who answers. The app
+/// words the question itself, from `recipients`.
+fn consent_gate(path: Option<PathBuf>, yes: bool, inbox: Rc<Inbox>, out: Out) -> Gate {
+    let ask = move |_question: &str| {
+        emit(&out, json!({"event": "state", "state": "waiting_for_consent"}));
+        match inbox.wait() {
+            Control::Consent { accept: true } => Some("y".to_string()),
+            _ => Some("n".to_string()),
+        }
+    };
+    Gate::new(path, yes, Box::new(ask))
+}
+
+/// None: accepted. Otherwise how the run ends.
+fn ask(gate: &mut Gate, recipients: &[String], inbox: &Inbox) -> Result<Option<Outcome>, String> {
+    match gate.check(recipients, &mut |_| {}) {
+        Ok(()) => Ok(None),
+        Err(_) if inbox.stopped.get() => Ok(Some(Outcome::Stopped)),
+        Err(why) if why == crate::consent::DECLINED => Ok(Some(Outcome::Declined)),
+        Err(why) => Err(why),
+    }
+}
+
+/// The app's Stop reaches the session as Esc twice, next to the desktop's own.
+fn user_monitor(inbox: Rc<Inbox>, mut desktop: UserMonitor) -> UserMonitor {
+    let start = Instant::now();
+    let mut told = false;
+    Box::new(move || {
+        let mut events = desktop();
+        if inbox.poll() && !told {
+            told = true;
+            let esc = UserEvent {
+                kind: UserEventKind::KeyDown { escape: true },
+                tag: 0,
+                t: start.elapsed().as_secs_f64(),
+            };
+            events.extend([esc, esc]);
+        }
+        events
+    })
+}
+
+/// What was already told to the app, so each result, reply and note goes out once.
+#[derive(Default)]
+struct Told {
+    results: usize,
+    said: usize,
+    log: usize,
+    /// The commands that came in and have no result yet.
+    lines: HashMap<String, String>,
+}
+
+impl Told {
+    fn flush(&mut self, c: &Client<WsTransport>, out: &Out) {
+        for r in &c.results[self.results..] {
+            let line = self.lines.remove(&r.cmd_id).unwrap_or_default();
+            // `say`, `done`, `wait` and notes plan no input: not a step to show.
+            let acts = lines::parse(&line).is_ok_and(|l| l.posts_input());
+            if acts || !r.ok {
+                emit(
+                    out,
+                    json!({"event": "step", "id": r.cmd_id, "line": line, "ok": r.ok, "error": r.error}),
+                );
+            }
+        }
+        self.results = c.results.len();
+        for text in &c.said[self.said..] {
+            emit(out, json!({"event": "say", "text": text}));
+        }
+        self.said = c.said.len();
+        let mut last = self.log.checked_sub(1).and_then(|i| c.log.get(i));
+        for line in &c.log[self.log..] {
+            // A hidden target logs the same refusal once per capture, and a
+            // brain error has its own event.
+            if last != Some(line) && !line.starts_with("brain error ") {
+                emit(out, json!({"event": "note", "text": line}));
+            }
+            last = Some(line);
+        }
+        self.log = c.log.len();
+    }
+}
+
+fn work(c: &mut Client<WsTransport>, a: &Args, text: &str, out: &Out) -> Result<Outcome, String> {
+    let budget = Duration::from_secs(a.seconds);
+    let start = Instant::now();
+    let mut told = Told::default();
+    emit(out, json!({"event": "state", "state": "looking"}));
+    c.capture_once()?;
+    c.send_text(text)?;
+    emit(out, json!({"event": "state", "state": "thinking"}));
+    let mut last_frame = Instant::now();
+    let outcome = loop {
+        let left = budget.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            break Outcome::TimedOut;
+        }
+        c.poll_user()?;
+        if c.stopped() {
+            break Outcome::Stopped;
+        }
+        let event = c.pump(left.min(Duration::from_millis(100)))?;
+        if let Some(BrainEvent::Commands(batch)) = &event {
+            let new = batch.cmds.iter().map(|w| (w.cmd_id.clone(), w.line.clone()));
+            told.lines.extend(new);
+        }
+        told.flush(c, out);
+        if c.stopped() {
+            break Outcome::Stopped;
+        }
+        match event {
+            Some(BrainEvent::TaskUpdated(t)) if t.state == "done" => break Outcome::Done,
+            Some(BrainEvent::TaskUpdated(t)) if t.state == "stopped" => {
+                break Outcome::Failed("Freefall stopped the task before it was done".into());
+            }
+            Some(BrainEvent::Error(e)) => {
+                emit(out, json!({"event": "error", "code": e.code, "message": e.message}));
+                if REFUSED_REQUEST.contains(&e.code.as_str()) {
+                    break Outcome::Failed(e.message);
+                }
+            }
+            _ => {}
+        }
+        if last_frame.elapsed() >= FRAME_EVERY {
+            c.capture_once()?;
+            last_frame = Instant::now();
+        }
+    };
+    told.flush(c, out);
+    Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{encode, ev};
+    use crate::runner::{FAKE_TARGET, parse_args};
+    use std::sync::mpsc::channel;
+    use std::thread::JoinHandle;
+    use tungstenite::Message;
+
+    /// A brain on a free loopback port. It answers each session with
+    /// `created` and each request with `replies`, and returns how many
+    /// frames each connection got.
+    fn brain(created: Value, replies: Vec<(&'static str, Value)>) -> (String, JoinHandle<Vec<usize>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}/v1/session", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let mut frames = Vec::new();
+            for stream in listener.incoming() {
+                let stream = stream.unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                let Ok(mut ws) = tungstenite::accept(stream) else {
+                    break; // the plain connection `served` ends the stub with
+                };
+                frames.push(0);
+                while let Ok(msg) = ws.read() {
+                    let Message::Text(text) = msg else {
+                        if msg.is_binary() {
+                            *frames.last_mut().unwrap() += 1;
+                        }
+                        continue;
+                    };
+                    let v: Value = serde_json::from_str(&text).unwrap();
+                    let send: Vec<(&str, &Value)> = match v["type"].as_str().unwrap() {
+                        ev::SESSION_CREATE => vec![(ev::SESSION_CREATED, &created)],
+                        ev::INPUT_TEXT_APPEND => replies.iter().map(|(k, v)| (*k, v)).collect(),
+                        _ => Vec::new(),
+                    };
+                    for (i, (kind, data)) in send.into_iter().enumerate() {
+                        let text = encode(kind, Some("s_1"), 0.0, i as u64 + 1, data);
+                        if ws.send(Message::text(text)).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+            frames
+        });
+        (url, handle)
+    }
+
+    fn created() -> Value {
+        json!({"session": "s_1", "brain": "freefall/0.3", "provider": "openrouter:anthropic/claude-haiku-5.5",
+               "decider": "local", "stt": "off", "voice_local": false})
+    }
+
+    fn done() -> (&'static str, Value) {
+        (ev::TASK_UPDATED, json!({"task_id": 1, "state": "done", "title": "t"}))
+    }
+
+    struct Served {
+        outcome: Outcome,
+        events: Vec<Value>,
+        frames: Vec<usize>,
+        opened: bool,
+    }
+
+    impl Served {
+        fn named(&self, event: &str) -> Vec<&Value> {
+            self.events.iter().filter(|e| e["event"] == event).collect()
+        }
+    }
+
+    /// Serve one run whose app sends `controls`, and stays (`stay`) or
+    /// closes its end after them.
+    fn served(replies: Vec<(&'static str, Value)>, controls: &[&str], file: Option<PathBuf>, stay: bool) -> Served {
+        let (url, stub) = brain(created(), replies);
+        let args: Vec<String> = ["--brain", &url, "--seconds", "5"].map(String::from).to_vec();
+        let a = parse_args(&args).unwrap();
+        let (tx, rx) = channel();
+        let keep = stay.then(|| tx.clone());
+        if stay {
+            for line in controls {
+                tx.send(serde_json::from_str(line).unwrap()).unwrap();
+            }
+        } else {
+            read_controls(controls.join("\n").as_bytes(), tx);
+        }
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let log = events.clone();
+        let opened = Rc::new(Cell::new(false));
+        let mark = opened.clone();
+        let outcome = serve(
+            "freefall-linux/0.3",
+            &a,
+            rx,
+            move |v| log.borrow_mut().push(v),
+            file,
+            move || {
+                mark.set(true);
+                Ok(Opened {
+                    backends: fakes::backends(None).0,
+                    target: FAKE_TARGET,
+                    user_events: Box::new(Vec::new),
+                })
+            },
+        );
+        drop(keep);
+        // Not a WebSocket: ends the stub's accept loop.
+        let addr = url.trim_start_matches("ws://").trim_end_matches("/v1/session");
+        drop(std::net::TcpStream::connect(addr).unwrap());
+        let events = events.borrow().clone();
+        Served {
+            outcome,
+            events,
+            frames: stub.join().unwrap(),
+            opened: opened.get(),
+        }
+    }
+
+    fn consent_file(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("freefall-applink-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir.join(crate::consent::FILE)
+    }
+
+    const REQUEST: &str = r#"{"type":"request","text":"hi"}"#;
+    const YES: &str = r#"{"type":"consent","accept":true}"#;
+    const NO: &str = r#"{"type":"consent","accept":false}"#;
+    const STOP: &str = r#"{"type":"stop"}"#;
+
+    #[test]
+    fn no_screen_is_opened_before_the_yes_and_the_yes_is_kept() {
+        let file = consent_file("yes");
+        let no = served(vec![done()], &[REQUEST, NO], Some(file.clone()), true);
+        assert_eq!(no.outcome, Outcome::Declined);
+        assert!(!no.opened, "no screen backend, so no screen-share dialog");
+        assert_eq!(no.frames, [0]);
+        assert_eq!(
+            no.named("session")[0]["recipients"],
+            json!(["OpenRouter (Anthropic model)"])
+        );
+        assert!(!file.exists());
+
+        let yes = served(vec![done()], &[REQUEST, YES], Some(file.clone()), true);
+        assert_eq!(yes.outcome, Outcome::Done);
+        assert_eq!(yes.frames[0], 0, "the session that asked got no frame");
+        assert!(yes.frames[1] >= 1);
+        assert_eq!(yes.events.last().unwrap()["event"], "ended");
+
+        // The next run does not ask.
+        let again = served(vec![done()], &[REQUEST], Some(file.clone()), true);
+        assert_eq!(again.outcome, Outcome::Done);
+        assert!(again.events.iter().all(|e| e["state"] != "waiting_for_consent"));
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn steps_come_with_their_line_and_replies_come_once() {
+        let file = consent_file("steps");
+        let cmds = json!({"cmds": [
+            {"cmd_id": "c_1", "line": "click 10 10", "frame_seq": 1},
+            {"cmd_id": "c_2", "line": "say \"hello\""},
+            {"cmd_id": "c_3", "line": "click 10 10", "frame_seq": 99},
+        ]});
+        let replies = vec![
+            (ev::COMMANDS, cmds),
+            (ev::SAY, json!({"text": "Hello."})),
+            (ev::ERROR, json!({"code": "slow", "message": "still reading"})),
+            done(),
+        ];
+        let s = served(replies, &[REQUEST, YES], Some(file.clone()), true);
+        assert_eq!(s.outcome, Outcome::Done, "{:?}", s.events);
+        let steps = s.named("step");
+        assert_eq!(steps.len(), 2, "say is not a step: {steps:?}");
+        assert_eq!(
+            (&steps[0]["line"], &steps[0]["ok"]),
+            (&json!("click 10 10"), &json!(true))
+        );
+        assert_eq!(steps[1]["error"], "no_frame_mapping");
+        assert_eq!(s.named("say").len(), 1);
+        assert_eq!(s.named("error")[0]["message"], "still reading");
+        assert!(s.named("note").is_empty(), "the error is not repeated as a note");
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn a_refused_request_ends_with_the_brains_words() {
+        let file = consent_file("refused");
+        let e = json!({"code": "missing_key", "message": "No key for OpenRouter."});
+        let s = served(vec![(ev::ERROR, e)], &[REQUEST, YES], Some(file.clone()), true);
+        assert_eq!(s.outcome, Outcome::Failed("No key for OpenRouter.".into()));
+        assert_eq!(s.outcome.exit_code(), 1);
+        assert_eq!(s.events.last().unwrap()["message"], "No key for OpenRouter.");
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn stop_and_an_app_that_goes_away_both_stop_the_run() {
+        // Before anything, at the question, and while the brain works.
+        let early = served(vec![], &[STOP], None, true);
+        assert_eq!((early.outcome, early.frames.len()), (Outcome::Stopped, 0));
+        let asked = served(vec![], &[REQUEST, STOP], Some(consent_file("stop")), true);
+        assert_eq!((asked.outcome, asked.opened), (Outcome::Stopped, false));
+        let file = consent_file("gone");
+        let gone = served(vec![], &[REQUEST, YES], Some(file.clone()), false);
+        assert_eq!(gone.outcome, Outcome::Stopped, "{:?}", gone.events);
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn a_stop_while_the_brain_works_reaches_the_session_as_esc_twice() {
+        let (tx, rx) = channel();
+        let inbox = Rc::new(Inbox {
+            rx,
+            stopped: Cell::new(false),
+        });
+        let mut monitor = user_monitor(inbox, Box::new(Vec::new));
+        assert!(monitor().is_empty());
+        tx.send(Control::Stop).unwrap();
+        let mut arbiter = crate::safety::InputArbiter::new();
+        let events = monitor();
+        let last = events.into_iter().map(|e| arbiter.observe(e, false)).last();
+        assert_eq!(last, Some(crate::safety::Decision::KillAll));
+        assert!(monitor().is_empty(), "told once");
+    }
+
+    #[test]
+    fn a_line_that_is_not_a_control_is_a_stop() {
+        let (tx, rx) = channel();
+        read_controls("\n{\"type\":\"dance\"}\n".as_bytes(), tx);
+        assert_eq!(rx.iter().collect::<Vec<_>>(), [Control::Stop, Control::Stop]);
+        let s = served(vec![], &[YES], None, true);
+        assert!(matches!(s.outcome, Outcome::Failed(_)), "a request comes first");
+    }
+}

@@ -18,6 +18,9 @@ use serde::{Deserialize, Serialize};
 /// The file the accepted recipients live in, under `~/.freefall`.
 pub const FILE: &str = "client-consent.json";
 
+/// The refusal when the user answered no.
+pub const DECLINED: &str = "no screen sent: you did not accept";
+
 /// Shows the question and reads the answer; None when no one can answer.
 pub type Ask = Box<dyn FnMut(&str) -> Option<String>>;
 
@@ -124,7 +127,7 @@ impl Gate {
                              answer (no terminal). Run it in a terminal, or add --yes to accept the recipients \
                              it names."
                         .into(),
-                    Some(_) => "no screen sent: you did not accept".into(),
+                    Some(_) => DECLINED.into(),
                 });
             }
             output(format!("consent: accepted for {whom}"));

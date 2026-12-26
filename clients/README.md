@@ -1,5 +1,7 @@
 # Freefall clients for Windows and Linux
 
+The window for KDE Plasma is in `kde/` (C++ and QML): `kde/README.md`.
+
 Rust workspace: `core` (shared, OS-neutral), `windows`, `linux`. The macOS
 client is the Swift package in `app/` (moving to `clients/macos/`). Layout,
 technology choice and first tasks: `MONOREPO.md`.
@@ -196,6 +198,39 @@ matches, the client acts on nothing the brain sends. A brain started with a
 token serves only the Freefall that started it, so a second launch while it
 runs (a second AppImage, Start menu entry or terminal run) is refused: the
 client says another Freefall is running and to close it first, and exits 3.
+
+### For desktop apps: `freefall-linux app`
+
+`freefall-linux app [--brain URL] [--mode ...] [--fake] [--max-width N]`
+serves one request over stdin and stdout, one JSON object per line
+(`core/src/applink.rs`). It is not tied to a toolkit: the KDE app uses it,
+and any other window can. The app draws; what is captured, sent and planned
+is decided by the same code as in a terminal run.
+
+The app writes:
+
+| Line | Meaning |
+|---|---|
+| `{"type":"request","text":"..."}` | first line: what the user asked (not an argument, because other users can read a command line) |
+| `{"type":"consent","accept":true}` | the answer to `waiting_for_consent` |
+| `{"type":"stop"}` | stop everything, like Esc twice; so does the end of stdin |
+
+The client writes:
+
+| `event` | Fields |
+|---|---|
+| `hello` | `version` (1), `client`, `mode` |
+| `session` | `brain`, `provider`, `verified`, `recipients` (who gets the screen; empty: it stays on this computer) |
+| `state` | `state`: `waiting_for_consent`, `opening_screen`, `looking`, `thinking` |
+| `step` | `id`, `line` (the command, typed text included: show it, never log it), `ok`, `error` |
+| `say`, `note` | `text`: a reply for the user, a line of the session log |
+| `error` | `code`, `message` from the brain |
+| `ended` | always last: `outcome` (`done`, `stopped`, `declined`, `timed_out`, `failed`), `message` |
+
+The screen is opened only after the yes, so on Wayland the desktop's
+screen-share dialog comes second. The yes is kept in the same
+`~/.freefall/client-consent.json` as a terminal run's. On Wayland the app
+binds its own stop shortcut; `freefall-linux stop` works as well.
 
 Dependencies are pinned exactly in `Cargo.toml` and fixed with checksums in
 `Cargo.lock`; build with `--locked`. Add one only pinned, with a reason.

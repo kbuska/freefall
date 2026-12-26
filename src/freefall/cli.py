@@ -1449,6 +1449,24 @@ def cmd_models(args) -> int:
     return 0
 
 
+def cmd_local_models(args) -> int:
+    """The models of the servers on this computer, and which read images."""
+    from . import local_models
+
+    servers = asyncio.run(local_models.find(_config_from_args(args)))
+    if args.json:
+        print(json.dumps(local_models.to_json(servers), indent=1))
+        return 0
+    images = {True: "images", False: "no images", None: "images: unknown"}
+    for s in servers:
+        print(f"{s.vendor}: {s.error or f'{len(s.models)} models'} ({s.url})")
+        for m in s.models:
+            size = f"{m.size / 1e9:.1f} GB" if m.size else "-"
+            where = "  runs on another host" if m.remote else ""
+            print(f"  {m.spec:<48} {images[m.vision]:<16} {size}{where}")
+    return 0
+
+
 # ------------------------------------------------------------------------ main
 STT_LANGUAGE_HELP = (
     "spoken language as an ISO 639-1 code (es, fr, de, pt-BR, ar, hi, zh, ja, ko, ru ...) "
@@ -1535,6 +1553,11 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--json", action="store_true", help="machine-readable output (for the app's model picker)")
     m.add_argument("--refresh", action="store_true", help="fetch now instead of using the cache (24 h)")
     m.set_defaults(func=cmd_models)
+
+    lm = sub.add_parser("local-models", help="list the models of Ollama, LM Studio and vLLM on this computer")
+    lm.add_argument("--config", help="TOML config path")
+    lm.add_argument("--json", action="store_true", help="machine-readable output (for an app's model picker)")
+    lm.set_defaults(func=cmd_local_models)
 
     rp = sub.add_parser("replay", help="print a recorded run (JSONL) with its timing table")
     rp.add_argument("run", nargs="?", default="runs", help="run file or runs/ directory (latest)")
@@ -1883,6 +1906,9 @@ def cmd_serve(args):
     try:
         asyncio.run(serve(args.host, args.port, cfg))
     except OSError as exc:
+        if exc.errno is None:  # our own words (socket_path: a data folder others can write to)
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
         # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
         if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):
             check = f"netstat -ano | findstr :{args.port}" if sys.platform == "win32" else f"lsof -i :{args.port}"

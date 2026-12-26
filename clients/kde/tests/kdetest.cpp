@@ -1,0 +1,177 @@
+#include "clientrun.h"
+#include "engine.h"
+#include "messages.h"
+#include "modellist.h"
+#include "steps.h"
+
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QTest>
+
+using namespace Qt::StringLiterals;
+
+namespace
+{
+/// An executable shell script standing in for the brain or the client.
+QString script(const QTemporaryDir &dir, const QByteArray &body)
+{
+    const QString path = dir.filePath(u"program"_s);
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        qFatal("cannot write the script");
+    }
+    file.write("#!/bin/sh\n" + body);
+    file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    return path;
+}
+}
+
+class KdeTest : public QObject
+{
+    Q_OBJECT
+
+private Q_SLOTS:
+    void stepsReadAsWords()
+    {
+        QCOMPARE(describeStep(u"click 640 400"_s), u"Click at 640, 400"_s);
+        QCOMPARE(describeStep(u"click 1 2 right"_s), u"Right-click at 1, 2"_s);
+        QCOMPARE(describeStep(u"scroll 10 10 0 300"_s), u"Scroll down"_s);
+        QCOMPARE(describeStep(u"scroll 10 10 0 -300"_s), u"Scroll up"_s);
+        QCOMPARE(describeStep(u"type \"say \"hi\"\""_s), u"Type “say \"hi\"”"_s);
+        QCOMPARE(describeStep(u"press ctrl+l"_s), u"Press ctrl+l"_s);
+        QCOMPARE(describeStep(u"something new 1"_s), u"something new 1"_s);
+    }
+
+    void theBrainGetsOneKeyAndNoneFromTheShell()
+    {
+        const QString made = u"synthetic"_s;
+        qputenv("OPENAI_API_KEY", made.toUtf8());
+        qputenv("FREEFALL_OWNER_TOKEN", made.toUtf8());
+        QVERIFY(!Engine::cleanEnvironment().contains(u"FREEFALL_OWNER_TOKEN"_s));
+        const auto env = Engine::environment({u"openrouter:a/b"_s, u"OPENROUTER_API_KEY"_s, made}, u"t"_s);
+        QVERIFY(!env.contains(u"OPENAI_API_KEY"_s));
+        QCOMPARE(env.value(u"OPENROUTER_API_KEY"_s), made);
+        QCOMPARE(env.value(u"FREEFALL_APP_KEYS"_s), u"OPENROUTER_API_KEY"_s);
+        QCOMPARE(env.value(u"FREEFALL_OWNER_TOKEN"_s), u"t"_s);
+        const auto local = Engine::environment({u"ollama:m"_s, {}, {}}, u"t"_s);
+        QVERIFY(local.contains(u"FREEFALL_APP_KEYS"_s) && local.value(u"FREEFALL_APP_KEYS"_s).isEmpty());
+        qunsetenv("OPENAI_API_KEY");
+        qunsetenv("FREEFALL_OWNER_TOKEN");
+    }
+
+    void anEngineThatCannotStartSaysWhy()
+    {
+        Engine missing(u"/nonexistent/freefall"_s);
+        QSignalSpy failed(&missing, &Engine::failed);
+        missing.ensure({u"fake:demo"_s, {}, {}});
+        QCOMPARE(failed.count(), 1);
+
+        QTemporaryDir dir;
+        Engine broken(script(dir, "echo 'error: no such model'\nexit 2\n"));
+        QSignalSpy why(&broken, &Engine::failed);
+        broken.ensure({u"fake:demo"_s, {}, {}});
+        QVERIFY(why.wait(5000));
+        QCOMPARE(why.first().first().toString(), u"no such model"_s);
+    }
+
+    void theRequestIsNotOnTheCommandLineAndNothingActs()
+    {
+        const QStringList args = ClientRun::arguments({.program = {}, .brainUrl = u"ws://x"_s, .token = u"secret"_s, .fakeScreen = true, .maxWidth = 1280});
+        QCOMPARE(args.first(), u"app"_s);
+        QCOMPARE(args.at(args.indexOf(u"--mode"_s) + 1), u"dry-run"_s);
+        QVERIFY(args.contains(u"--fake"_s) && args.contains(u"1280"_s));
+        QVERIFY(!args.contains(u"--yes"_s) && !args.contains(u"secret"_s));
+    }
+
+    void aRunPassesItsEventsOnAndEndsOnce()
+    {
+        QTemporaryDir dir;
+        ClientRun run;
+        QSignalSpy session(&run, &ClientRun::session);
+        QSignalSpy state(&run, &ClientRun::stateChanged);
+        QSignalSpy step(&run, &ClientRun::step);
+        QSignalSpy ended(&run, &ClientRun::ended);
+        run.start({.program = script(dir,
+                                     "read request\n"
+                                     "echo '{\"event\":\"hello\",\"version\":1}'\n"
+                                     "echo '{\"event\":\"session\",\"recipients\":[\"OpenRouter\"]}'\n"
+                                     "echo '{\"event\":\"state\",\"state\":\"waiting_for_consent\"}'\n"
+                                     "read answer\n"
+                                     "case \"$answer\" in *true*) ;; *) exit 1 ;; esac\n"
+                                     "echo '{\"event\":\"step\",\"line\":\"click 1 2\",\"ok\":true,\"error\":null}'\n"
+                                     "echo '{\"event\":\"ended\",\"outcome\":\"done\",\"message\":\"\"}'\n"),
+                   .brainUrl = {},
+                   .token = {}},
+                  u"hi"_s);
+        QVERIFY(state.wait(5000));
+        QCOMPARE(session.first().first().toStringList(), QStringList{u"OpenRouter"_s});
+        run.answerConsent(true);
+        QVERIFY(ended.wait(5000));
+        QCOMPARE(step.first().first().toString(), u"click 1 2"_s);
+        QCOMPARE(ended.first().first().toString(), u"done"_s);
+        QVERIFY(!run.isRunning());
+        QTest::qWait(200);
+        QCOMPARE(ended.count(), 1);
+    }
+
+    void stopEndsAClientThatDoesNotAnswer()
+    {
+        QTemporaryDir dir;
+        ClientRun run;
+        QSignalSpy ended(&run, &ClientRun::ended);
+        run.start({.program = script(dir, "exec sleep 30\n"), .brainUrl = {}, .token = {}}, u"hi"_s);
+        run.stop();
+        QVERIFY(ended.wait(5000));
+        QCOMPARE(ended.first().first().toString(), u"stopped"_s);
+    }
+
+    void aClientThatDiesOrIsMissingFails()
+    {
+        QTemporaryDir dir;
+        ClientRun run;
+        QSignalSpy ended(&run, &ClientRun::ended);
+        run.start({.program = script(dir, "echo 'no graphical session' >&2\nexit 2\n"), .brainUrl = {}, .token = {}}, u"hi"_s);
+        QVERIFY(ended.wait(5000));
+        QCOMPARE(ended.last().at(1).toString(), u"no graphical session"_s);
+        run.start({.program = u"/nonexistent/client"_s, .brainUrl = {}, .token = {}}, u"hi"_s);
+        QTRY_COMPARE(ended.count(), 2);
+        QCOMPARE(ended.last().first().toString(), u"failed"_s);
+    }
+
+    void theRecommendedModelComesFirst()
+    {
+        const auto models = ModelList::openRouterModels(R"({"models":[{"id":"a/b","name":"B"},{"id":"anthropic/claude-haiku-5.5","name":""},{"name":"no id"}]})");
+        QCOMPARE(models.size(), 2);
+        QCOMPARE(models.first().spec, ModelList::recommendedOpenRouter());
+        QCOMPARE(models.last().name, u"B"_s);
+        QVERIFY(ModelList::openRouterModels("junk").isEmpty());
+    }
+
+    void localModelsStayLocalAndCanSee()
+    {
+        const auto models = ModelList::localModels(R"({"servers":[{"vendor":"ollama","models":[
+            {"id":"sees","spec":"ollama:sees","vision":true,"size":3300000000,"remote":false},
+            {"id":"blind","spec":"ollama:blind","vision":false,"size":1,"remote":false},
+            {"id":"cloud","spec":"ollama:cloud","vision":true,"size":null,"remote":true},
+            {"id":"unsaid","spec":"ollama:unsaid","vision":null,"size":null,"remote":false}]}]})");
+        QCOMPARE(models.size(), 2);
+        QCOMPARE(models.first().spec, u"ollama:sees"_s);
+        QVERIFY(models.first().detail.contains(u"3.3"_s));
+        QCOMPARE(models.last().spec, u"ollama:unsaid"_s);
+    }
+
+    void messagesKeepTheNewest()
+    {
+        Messages messages;
+        for (int i = 0; i < 501; ++i) {
+            messages.add(Messages::Note, QString::number(i));
+        }
+        QCOMPARE(messages.rowCount(), 500);
+        QCOMPARE(messages.index(0).data(Messages::TextRole).toString(), u"1"_s);
+        messages.clear();
+        QCOMPARE(messages.rowCount(), 0);
+    }
+};
+
+QTEST_GUILESS_MAIN(KdeTest)
+#include "kdetest.moc"

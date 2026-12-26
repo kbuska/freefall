@@ -375,6 +375,18 @@ def test_serve_explains_a_busy_port_on_any_platform(monkeypatch, capsys):
     assert "port 8799 is already in use" in capsys.readouterr().err
 
 
+def test_serve_names_a_shared_data_folder_not_the_port(monkeypatch, capsys):
+    from freefall import server
+
+    async def refused(host, port, cfg):
+        raise PermissionError("~/.freefall must be private (0700)")
+
+    monkeypatch.setattr(server, "serve", refused)
+    assert main(["serve", "--provider", "fake:demo", "--port", "8799"]) == 2
+    err = capsys.readouterr().err
+    assert "must be private" in err and "in use" not in err
+
+
 def test_cli_refuses_live_with_scripted_model(capsys):
     assert main(["run", "--live", "--yes-live", "--provider", "fake:demo", "--text", "hi", "--no-tap"]) == 2
     assert "dry-run only" in capsys.readouterr().out

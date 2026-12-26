@@ -394,3 +394,39 @@ fn a_brain_this_launch_did_not_start_is_named_unverified() {
         "{out:?}"
     );
 }
+
+#[test]
+fn a_desktop_app_gets_the_demo_as_steps() {
+    use freefall_client_core::applink::{Control, Opened, Outcome, serve};
+    use freefall_client_core::runner::{FAKE_TARGET, parse_args};
+
+    let Some(b) = brain() else { return };
+    let args: Vec<String> = ["--fake", "--brain", &b.url].iter().map(|s| s.to_string()).collect();
+    let a = parse_args(&args).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let text = "show me a dry run".into();
+    tx.send(Control::Request { text }).unwrap();
+    let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = events.clone();
+    let (backends, h) = fakes::backends(None);
+    let outcome = serve(
+        "freefall-linux/0.3",
+        &a,
+        rx,
+        move |e| log.borrow_mut().push(e),
+        None,
+        || {
+            Ok(Opened {
+                backends,
+                target: FAKE_TARGET,
+                user_events: Box::new(Vec::new),
+            })
+        },
+    );
+    drop(tx);
+    let events = events.borrow();
+    assert_eq!(outcome, Outcome::Done, "{events:?}");
+    let count = |kind: &str| events.iter().filter(|e| e["event"] == kind).count();
+    assert!(count("step") >= 1 && count("say") >= 1, "{events:?}");
+    assert!(h.posted.borrow().is_empty(), "dry-run posts nothing");
+}

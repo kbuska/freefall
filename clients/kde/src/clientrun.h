@@ -1,0 +1,54 @@
+#pragma once
+
+#include <QJsonObject>
+#include <QProcess>
+#include <QStringList>
+
+/// One request: a `freefall-linux app` process and its JSON lines
+/// (clients/core/src/applink.rs). This class only passes them on; the client
+/// decides what is captured, sent and planned.
+class ClientRun : public QObject
+{
+    Q_OBJECT
+
+public:
+    struct Options {
+        QString program;
+        QString brainUrl;
+        QString token;
+        bool fakeScreen = false;
+        int maxWidth = 0; ///< 0: the client's default
+    };
+
+    explicit ClientRun(QObject *parent = nullptr);
+    ~ClientRun() override;
+
+    void start(const Options &options, const QString &request);
+    void answerConsent(bool accept);
+    /// Asks the client to stop, and ends it when it does not answer (a
+    /// screen-share dialog is open, say).
+    void stop();
+    bool isRunning() const;
+
+    /// The flags for `options`. The request is not among them: other users
+    /// can read a command line.
+    static QStringList arguments(const Options &options);
+
+Q_SIGNALS:
+    void session(const QStringList &recipients, const QString &provider);
+    void stateChanged(const QString &state);
+    void step(const QString &line, bool ok, const QString &error);
+    void said(const QString &text);
+    void note(const QString &text);
+    void errorReported(const QString &message);
+    /// Once per run, last.
+    void ended(const QString &outcome, const QString &message);
+
+private:
+    void send(const QJsonObject &control);
+    void handle(const QJsonObject &event);
+    void finish(const QString &outcome, const QString &message);
+
+    QProcess *m_process = nullptr;
+    bool m_stopping = false;
+};
