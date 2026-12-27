@@ -87,6 +87,10 @@ pub enum Control {
         text: String,
         #[serde(default)]
         audio: String,
+        /// Earlier requests and how they went, so "close it" means something.
+        /// Each run is a new session, and the brain keeps nothing between two.
+        #[serde(default)]
+        earlier: String,
     },
     /// A request follows: get ready for it.
     Prepare,
@@ -186,8 +190,8 @@ struct Inbox {
     stopped: Cell<bool>,
     /// The last answer to a confirmation: id, approve, allow_typing.
     answer: RefCell<Option<(String, bool, bool)>>,
-    /// The request that came after `prepare`: text, audio.
-    request: RefCell<Option<(String, String)>>,
+    /// The request that came after `prepare`: text, audio, earlier.
+    request: RefCell<Option<(String, String, String)>>,
 }
 
 impl Inbox {
@@ -207,14 +211,14 @@ impl Inbox {
         loop {
             match self.wait() {
                 Control::Consent { accept } => return accept,
-                Control::Request { text, audio } => self.keep(text, audio),
+                Control::Request { text, audio, earlier } => self.keep(text, audio, earlier),
                 _ => return false,
             }
         }
     }
 
-    fn keep(&self, text: String, audio: String) {
-        self.request.borrow_mut().get_or_insert((text, audio));
+    fn keep(&self, text: String, audio: String, earlier: String) {
+        self.request.borrow_mut().get_or_insert((text, audio, earlier));
     }
 
     /// Whether the app asked to stop, without waiting.
@@ -227,7 +231,7 @@ impl Inbox {
                     approve,
                     allow_typing,
                 }) => *self.answer.borrow_mut() = Some((id, approve, allow_typing)),
-                Ok(Control::Request { text, audio }) => self.keep(text, audio),
+                Ok(Control::Request { text, audio, earlier }) => self.keep(text, audio, earlier),
                 Ok(_) => {} // a late answer
                 Err(TryRecvError::Empty) => break,
             }
@@ -285,7 +289,7 @@ fn run(
     open: impl FnOnce() -> Result<Opened, String>,
 ) -> Result<Outcome, String> {
     let request = match inbox.wait() {
-        Control::Request { text, audio } => Some(Request::new(text, &audio)?),
+        Control::Request { text, audio, earlier } => Some((Request::new(text, &audio)?, earlier)),
         Control::Prepare => None,
         Control::Stop => return Ok(Outcome::Stopped),
         _ => return Err("the first line must be a request".into()),
@@ -366,7 +370,7 @@ fn run(
             }
         }));
     }
-    let request = match request {
+    let (request, earlier) = match request {
         Some(request) => request,
         None => {
             emit(out, json!({"event": "state", "state": "ready"}));
@@ -376,6 +380,9 @@ fn run(
             }
         }
     };
+    if !earlier.trim().is_empty() {
+        c.send_memory(&earlier)?;
+    }
     let outcome = work(&mut c, a, &request, inbox, out);
     c.release_input();
     outcome
@@ -383,14 +390,14 @@ fn run(
 
 /// The request a `prepare` announced, or None when the user stops instead. The
 /// session is kept alive meanwhile, and no frame is sent.
-fn wait_for_request(c: &mut Client<WsTransport>, inbox: &Inbox) -> Result<Option<Request>, String> {
+fn wait_for_request(c: &mut Client<WsTransport>, inbox: &Inbox) -> Result<Option<(Request, String)>, String> {
     loop {
         c.poll_user()?;
         if c.stopped() {
             return Ok(None);
         }
-        if let Some((text, audio)) = inbox.request.take() {
-            return Request::new(text, &audio).map(Some);
+        if let Some((text, audio, earlier)) = inbox.request.take() {
+            return Request::new(text, &audio).map(|request| Some((request, earlier)));
         }
         c.pump(Duration::from_millis(20))?;
     }
@@ -701,8 +708,8 @@ mod tests {
     use tungstenite::Message;
 
     /// What the stub brain got: frames per connection, confirmation answers,
-    /// recorded audio.
-    type Seen = (Vec<usize>, Vec<bool>, Vec<u8>);
+    /// recorded audio, earlier requests.
+    type Seen = (Vec<usize>, Vec<bool>, Vec<u8>, Vec<String>);
 
     /// A brain on a free loopback port. It answers each session with
     /// `created`, each request with `replies` and each confirmation with
@@ -712,7 +719,7 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("ws://{}/v1/session", listener.local_addr().unwrap());
         let handle = std::thread::spawn(move || {
-            let (mut frames, mut answers, mut audio) = (Vec::new(), Vec::new(), Vec::new());
+            let (mut frames, mut answers, mut audio, mut earlier) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
             let done = done().1;
             for stream in listener.incoming() {
                 let stream = stream.unwrap();
@@ -738,6 +745,10 @@ mod tests {
                             answers.push(v["data"]["approved"].as_bool().unwrap());
                             vec![(ev::TASK_UPDATED, &done)]
                         }
+                        ev::MEMORY_SET => {
+                            earlier.push(v["data"]["text"].as_str().unwrap().to_string());
+                            Vec::new()
+                        }
                         ev::INPUT_TEXT_APPEND | ev::INPUT_AUDIO_END => replies.iter().map(|(k, v)| (*k, v)).collect(),
                         _ => Vec::new(),
                     };
@@ -749,7 +760,7 @@ mod tests {
                     }
                 }
             }
-            (frames, answers, audio)
+            (frames, answers, audio, earlier)
         });
         (url, handle)
     }
@@ -769,6 +780,7 @@ mod tests {
         frames: Vec<usize>,
         answers: Vec<bool>,
         audio: Vec<u8>,
+        earlier: Vec<String>,
         opened: bool,
     }
 
@@ -819,13 +831,14 @@ mod tests {
         let addr = url.trim_start_matches("ws://").trim_end_matches("/v1/session");
         drop(std::net::TcpStream::connect(addr).unwrap());
         let events = events.borrow().clone();
-        let (frames, answers, audio) = stub.join().unwrap();
+        let (frames, answers, audio, earlier) = stub.join().unwrap();
         Served {
             outcome,
             events,
             frames,
             answers,
             audio,
+            earlier,
             opened: opened.get(),
         }
     }
@@ -947,6 +960,27 @@ mod tests {
         let stopped = served(vec![done()], &[PREPARE], Some(file.clone()), false);
         assert_eq!(stopped.outcome, Outcome::Stopped);
         assert!(stopped.frames.iter().all(|n| *n == 0), "{:?}", stopped.frames);
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn earlier_requests_go_along_only_when_the_app_sends_them() {
+        let file = consent_file("earlier");
+        let long = format!(
+            r#"{{"type":"request","text":"close it","earlier":"{}"}}"#,
+            "é".repeat(2100)
+        );
+        for prepare in [false, true] {
+            let mut controls = vec![r#"{"type":"prepare"}"#, YES, &long];
+            if !prepare {
+                controls = vec![&long, YES];
+            }
+            let s = served(vec![done()], &controls, Some(file.clone()), true);
+            assert_eq!(s.outcome, Outcome::Done, "{:?}", s.events);
+            assert_eq!(s.earlier, vec!["é".repeat(2000)]);
+        }
+        let s = served(vec![done()], &[REQUEST, YES], Some(file.clone()), true);
+        assert!(s.earlier.is_empty());
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 

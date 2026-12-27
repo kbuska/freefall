@@ -213,6 +213,7 @@ The app writes:
 |---|---|
 | `{"type":"request","text":"..."}` | first line: what the user asked (not an argument, because other users can read a command line) |
 | `{"type":"request","audio":"..."}` | instead of text: a push to talk recording, base64 of 16-bit mono samples at 24 kHz, at most 120 s. The brain needs a speech-to-text (`freefall serve --stt`) |
+| `"earlier":"..."` in a request | optional: earlier requests and how they went, at most 2000 characters, so a follow-up ("close it") makes sense. It goes to the model as untrusted context |
 | `{"type":"prepare"}` | optional first line, when the user starts to talk: ask for consent and open the screen now, and wait for the request. Nothing of the screen is sent before it |
 | `{"type":"consent","accept":true}` | the answer to `waiting_for_consent` |
 | `{"type":"confirm","id":"...","approve":true,"allow_typing":false}` | the answer to a `confirm` event; `allow_typing` types plain text without asking for the rest of this request |

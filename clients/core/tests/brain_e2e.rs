@@ -437,6 +437,7 @@ fn a_desktop_app_gets_the_demo_as_steps() {
     app_events(freefall_client_core::applink::Control::Request {
         text: "show me a dry run".into(),
         audio: String::new(),
+        earlier: "- the user asked: open the settings; result: done".into(),
     });
 }
 
@@ -453,6 +454,7 @@ fn a_desktop_app_can_send_a_recording_instead() {
     let request = freefall_client_core::applink::Control::Request {
         text: String::new(),
         audio,
+        earlier: String::new(),
     };
     let Some(events) = app_events(request) else { return };
     let heard: Vec<_> = events.iter().filter(|e| e["event"] == "heard").collect();

@@ -26,6 +26,10 @@ const QString nothingHeard = QStringLiteral("No speech heard"); // the brain's (
 constexpr int leadMs = 300;
 constexpr int drawingMs = 6000; // while Freefall acts: what they show may be gone soon
 constexpr int drawingsAfterMs = 20000; // after a request, without an answer above the windows
+constexpr int earlierRequests = 6; // like the brain's own (server/session.py)
+constexpr qint64 earlierMs = 30 * 60 * 1000;
+constexpr int earlierRequestChars = 100; // six of both fit in the 2000 the brain takes
+constexpr int earlierResultChars = 150;
 constexpr int hideMs = 400; // for the window to be gone and the one below to have the focus
 const QString anyLanguage = QStringLiteral("auto");
 // Those the brain has a name for (audio/stt.py).
@@ -126,6 +130,7 @@ App::App(const QString &brain, const QString &client, KSharedConfig::Ptr config,
             finishTalking();
         }
     }, Qt::QueuedConnection);
+    connect(&m_messages, &Messages::modelReset, this, &App::forgetRequests);
     m_quiet.setSingleShot(true);
     m_quiet.setInterval(quietMs);
     connect(&m_quiet, &QTimer::timeout, this, &App::quietForLong);
@@ -234,6 +239,7 @@ void App::setProvider(Provider provider)
         return;
     }
     m_provider = provider;
+    forgetRequests(); // they were not for the new one
     auto settings = group(m_config);
     settings.writeEntry("Provider", providerName(provider));
     m_config->sync();
@@ -704,6 +710,7 @@ void App::chooseModel(const QString &spec)
         return;
     }
     auto settings = group(m_config);
+    forgetRequests();
     settings.writeEntry(m_provider == Local ? "LocalModel" : "OpenRouterModel", spec);
     m_config->sync();
     Q_EMIT choiceChanged();
@@ -874,6 +881,16 @@ void App::getReady()
     m_replies.clear();
     m_steps.clear();
     m_summary.clear();
+    QStringList earlier;
+    for (const Earlier &one : std::as_const(m_earlier)) {
+        if (!one.age.hasExpired(earlierMs)) {
+            earlier.append(QStringLiteral("- the user asked: %1; result: %2").arg(one.request, one.result));
+        }
+    }
+    if (!earlier.isEmpty()) {
+        earlier.prepend(QStringLiteral("Requests just before this one, oldest first:"));
+    }
+    m_run.setEarlier(earlier.join(u'\n'));
     const bool haveKey = keySaved() || m_keys.inMemory(openRouterKey);
     if (m_provider == Local && model().isEmpty()) {
         needSetting(i18n("Choose a local model in the settings, then ask again."));
@@ -986,6 +1003,29 @@ void App::answerConfirm(bool approve, bool allowTyping)
     });
 }
 
+void App::forgetRequests()
+{
+    m_earlier.clear();
+    m_run.setEarlier({});
+}
+
+void App::rememberRequest(const QString &outcome)
+{
+    if (m_answerTo.isEmpty() || outcome == QLatin1String("declined")) {
+        return; // nothing was understood, or nothing was sent
+    }
+    QString result = (m_replies.isEmpty() ? m_steps : m_replies).join(QStringLiteral("; "));
+    if (!m_summary.isEmpty()) {
+        result += QStringLiteral(" ") + m_summary;
+    }
+    const QString end = outcome != QLatin1String("done") ? outcome : m_planned && !m_runActs ? QStringLiteral("only planned, not done") : QStringLiteral("done");
+    m_earlier.append({m_answerTo.simplified().left(earlierRequestChars), QStringLiteral("%1 (%2)").arg(result.simplified().left(earlierResultChars), end), {}});
+    m_earlier.last().age.start();
+    while (m_earlier.size() > earlierRequests) {
+        m_earlier.removeFirst();
+    }
+}
+
 /// The user's Stop: hands-free listening ends as well.
 void App::stop()
 {
@@ -1055,6 +1095,7 @@ void App::runEnded(const QString &outcome, const QString &message)
     if (!text.isEmpty() && (kind != Messages::Error || text != m_lastError)) {
         m_messages.add(kind, text, m_planned && kind == Messages::Note ? timing() : QString());
     }
+    rememberRequest(outcome);
     setState(State::Idle);
     if (m_handsFree && outcome == QLatin1String("declined")) {
         setHandsFree(false);

@@ -68,6 +68,11 @@ voice from others, or from a video, so think of that when **Click and type for
 me** is on. With Whisper through OpenRouter, everything it takes for talk goes
 there.
 
+**Follow-ups:** Freefall remembers your last six requests and how they went for
+half an hour, so "now close it" or "the second one" makes sense. They go to the
+model with your next request, are never written to disk, and are forgotten when
+you clear the window, change the model or quit.
+
 Recordings are never written to disk. The stop key throws one away. What
 Freefall heard appears in the window as your request; with **Click and type for
 me** on, it acts on it at once.

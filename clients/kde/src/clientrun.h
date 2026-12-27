@@ -36,6 +36,8 @@ public:
     /// sends nothing of the screen before request().
     void prepare(const Options &options);
     void request(const QString &text, const QByteArray &recording = {});
+    /// Earlier requests and how they went, for the requests from now on.
+    void setEarlier(const QString &earlier);
     void answerConsent(bool accept);
     void answerConfirm(const QString &id, bool approve, bool allowTyping);
     /// Asks the client to stop, and ends it when it does not answer (a
@@ -75,5 +77,6 @@ private:
     void finish(const QString &outcome, const QString &message);
 
     QProcess *m_process = nullptr;
+    QString m_earlier;
     bool m_stopping = false;
 };

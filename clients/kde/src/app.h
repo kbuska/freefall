@@ -191,6 +191,9 @@ private:
     void waitForTalk();
     void quietForLong();
     void endRequest();
+    /// Keep how this request went, for "close it" or "the second one".
+    void rememberRequest(const QString &outcome);
+    void forgetRequests();
     bool looks() const;
     void closeMicrophone();
     void clientState(const QString &state);
@@ -245,6 +248,12 @@ private:
     std::function<std::optional<QPoint>()> m_screenPicker;
     std::optional<QPoint> m_screen; ///< the monitor asked for in this run
     bool m_pickScreens = false;
+    struct Earlier {
+        QString request;
+        QString result;
+        QElapsedTimer age;
+    };
+    QList<Earlier> m_earlier;
     QElapsedTimer m_clock; ///< since the user let go of the key or pressed Ask
     qint64 m_heardMs = 0;
     qint64 m_firstStepMs = 0;

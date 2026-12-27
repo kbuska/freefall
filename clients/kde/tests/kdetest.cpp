@@ -215,6 +215,25 @@ private Q_SLOTS:
         QCOMPARE(ended.first().first().toString(), u"done"_s);
     }
 
+    void earlierRequestsGoAlongUntilTheyAreForgotten()
+    {
+        QTemporaryDir dir;
+        const ClientRun::Options options{.program = script(dir,
+                                                           "read request\n"
+                                                           "case \"$request\" in *'\"earlier\":\"opened it\"'*) o=done ;; *earlier*) o=error ;; *) o=stopped ;; esac\n"
+                                                           "echo '{\"event\":\"ended\",\"outcome\":\"'$o'\",\"message\":\"\"}'\n"),
+                                         .brainUrl = {},
+                                         .token = {}};
+        ClientRun run;
+        for (const auto &[earlier, outcome] : {std::pair{u"opened it"_s, u"done"_s}, std::pair{QString(), u"stopped"_s}}) {
+            QSignalSpy ended(&run, &ClientRun::ended);
+            run.setEarlier(earlier);
+            run.start(options, u"close it"_s);
+            QVERIFY(ended.wait(5000));
+            QCOMPARE(ended.first().first().toString(), outcome);
+        }
+    }
+
     void theLevelFollowsTheVoice()
     {
         const auto tone = [](qint16 height) {

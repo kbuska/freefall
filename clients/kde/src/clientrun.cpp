@@ -114,7 +114,15 @@ void ClientRun::request(const QString &text, const QByteArray &recording)
     } else {
         first.insert(QStringLiteral("audio"), QString::fromLatin1(recording.toBase64()));
     }
+    if (!m_earlier.isEmpty()) {
+        first.insert(QStringLiteral("earlier"), m_earlier);
+    }
     send(first);
+}
+
+void ClientRun::setEarlier(const QString &earlier)
+{
+    m_earlier = earlier;
 }
 
 void ClientRun::answerConsent(bool accept)
