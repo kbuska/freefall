@@ -1019,7 +1019,7 @@ void App::rememberRequest(const QString &outcome)
         result += QStringLiteral(" ") + m_summary;
     }
     const QString end = outcome != QLatin1String("done") ? outcome : m_planned && !m_runActs ? QStringLiteral("only planned, not done") : QStringLiteral("done");
-    m_earlier.append({m_answerTo.simplified().left(earlierRequestChars), QStringLiteral("%1 (%2)").arg(result.simplified().left(earlierResultChars), end), {}});
+    m_earlier.append(Earlier{m_answerTo.simplified().left(earlierRequestChars), QStringLiteral("%1 (%2)").arg(result.simplified().left(earlierResultChars), end), {}});
     m_earlier.last().age.start();
     while (m_earlier.size() > earlierRequests) {
         m_earlier.removeFirst();
