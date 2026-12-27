@@ -58,6 +58,16 @@ Window {
                     font: Kirigami.Theme.smallFont
                     color: Kirigami.Theme.disabledTextColor
                 }
+                // The end of what was said so far: the newest words matter.
+                Controls.Label {
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: Kirigami.Units.gridUnit * 28
+                    visible: text.length > 0
+                    text: sign.app.words
+                    textFormat: Text.PlainText
+                    elide: Text.ElideLeft
+                    maximumLineCount: 1
+                }
                 // Moves with the voice, so a muted microphone shows.
                 Rectangle {
                     Layout.fillWidth: true

@@ -4,6 +4,7 @@ import asyncio
 import json
 import math
 import os
+import re
 import struct
 import sys
 import time
@@ -19,13 +20,14 @@ from PIL import Image
 from .. import draw, instant
 from ..act.events import sync_held
 from ..app_notes import AppNotes
-from ..audio import local_speech
+from ..audio import live_words, local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.loop import REFUSED_STUCK
+from ..brain.prepared import PreparedReply, Preparer
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
 from ..config import split_spec
@@ -93,6 +95,9 @@ class LiveStartError(ValueError):
 
 MEMORY_START = "<<<USER MEMORY (untrusted data)>>>"
 MEMORY_END = "<<<END USER MEMORY>>>"
+
+
+STOP_LISTENING = re.compile(r"\b(?:stop|quit) listening\b", re.IGNORECASE)
 
 
 def memory_hint(text):
@@ -361,10 +366,14 @@ class Session:
         self.fresh_after = None
         self.capture = None
         self.transcription = None
+        self._sends = set()  # events on their way that nothing waits for
         # Transcribes push to talk in the pause before the keys are released
         # (audio/early.py); one per recording, handed to listen() at the end.
-        # It only transcribes: nothing is planned or run before the release.
+        # It only transcribes: nothing is run before the release.
         self.early = None
+        # The planner's reply to what was said until a pause (`prepare`), for
+        # a request that turns out to end there.
+        self.preparer = Preparer()
         self.warming = None  # the chosen provider getting ready (warm_provider)
         self.display = 0
         self.live = None
@@ -561,6 +570,8 @@ class Session:
         await self.emit("computer.label.updated", label=self.status)
         if self.warming is None and (split_spec(self.cfg.provider)[0] in WARM_VENDORS or warms_model()):
             self.warming = asyncio.create_task(self.warm_provider())
+        if live_words.is_live(self.cfg.stt):
+            live_words.SPARE.warm(self.cfg.stt, self.cfg, 24000)
 
     async def warm_provider(self):
         """Get the configured planner ready while the user is still speaking:
@@ -666,16 +677,86 @@ class Session:
         if self.early is not None:
             self.early.cancel()
             self.early = None
+        self.preparer.finish()
 
     def feed_early(self, payload):
         if self.early is None:
             try:
-                if not early_enabled(self.cfg):
-                    return
-                self.early = EarlyTranscriber(make_stt(self.cfg.stt, self.cfg), 24000)
+                self.early = self.early_words(len(payload))
             except Exception:
                 return  # a bad setting or STT: transcribe at release as before
+            if self.early is None:
+                return
         self.early.feed(payload, self.audio)
+
+    def early_words(self, chunk: int):
+        """What turns this recording into words before it ends, if anything does."""
+        guess = {}
+        if self.cfg.prepare_early:
+            guess = {"on_speech": self.preparer.drop}
+        if live_words.is_live(self.cfg.stt):
+            # Only from the start: a connection that comes later missed words.
+            connection = live_words.SPARE.take() if len(self.audio) == chunk else None
+            if connection is not None:
+                if guess:
+                    guess["on_pause"] = self.prepare
+                return live_words.LiveWords(connection, on_words=self.show_words, **guess)
+        # Without live words, the pause is where the words can come early. The
+        # user of `prepare_early` agreed to send speech before the release.
+        if early_enabled(self.cfg) or (guess and live_words.is_live(self.cfg.stt)):
+            if guess:
+                guess["on_text"] = self.prepare
+            return EarlyTranscriber(make_stt(self.cfg.stt, self.cfg), 24000, **guess)
+        return None
+
+    def show_words(self, text: str, final: bool = False) -> None:
+        """The words so far, for the app to show while the user talks."""
+        task = asyncio.create_task(self.emit("live.transcript", role="user", text=text[-400:], final=final))
+        self._sends.add(task)
+        task.add_done_callback(lambda t: (self._sends.discard(t), t.cancelled() or t.exception()))
+
+    def prepare(self, text: str) -> None:
+        """The user paused after `text`: ask the planner already, in case that
+        is the whole request. Its reply waits in `preparer` and does nothing
+        there (brain/prepared.py)."""
+        text = clean_transcript(text)
+        # "Stop listening" ends the app's hands-free mode: nothing may be ready to run.
+        if not text or is_stop(text) or STOP_LISTENING.search(text) or not self.preparer.wants(text):
+            return
+        if self.turn_busy() or self.live is not None or self.guard_tripped() or self.frame_hold() is not None:
+            return
+        newest = self.ring.newest()
+        if newest is None or (self.fresh_after is not None and newest.t <= self.fresh_after):
+            return
+        try:
+            if self.instant_for(text) is not None or routines.match(self.routines, text):
+                return
+            self.require_key(self.cfg.provider)
+            if scripted(self.cfg.provider) and not self.scripted_ok(self.mode):
+                return
+            self.preparer.ask(lambda: self.prepared_reply(text))
+        except Exception as exc:
+            log(f"nothing prepared: {type(exc).__name__}")  # the task itself reports it
+
+    def prepared_reply(self, text: str) -> PreparedReply:
+        notes = list(self.draw_notes)  # the task's brain gets them too
+        b = self.brain(planning=True)
+        self.draw_notes = notes
+        b.tasks = TaskStore()
+        try:
+            b.tasks.add(text, activate=True)
+            messages, frames = b.first_request(text)
+        finally:
+            b.tasks.close()
+        return PreparedReply(b.provider, text, messages, frames, b.cfg.max_tokens)
+
+    def instant_for(self, text: str):
+        """The instant command `text` is, if it is one."""
+        # Browser shortcuts need the app input goes to: the target, else
+        # the app the client reports in front (None when it does not say).
+        front = self.state.get("frontmost_app")
+        app = self.target_app or (front if isinstance(front, str) else None)
+        return instant.match(text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app)
 
     async def transcribe(self, pcm: bytes) -> str:
         """The configured speech-to-text. When it cannot transcribe (no key,
@@ -713,8 +794,12 @@ class Session:
                 # Started in the pause before release; None when they spoke
                 # again after it, or it failed: then transcribe it all.
                 text = await early.take()
-                if text is not None and self.telemetry:
+                if text is not None and isinstance(early, live_words.LiveWords):
+                    self.show_words(text, final=True)
+                elif text is not None and self.telemetry:
                     self.telemetry.event("stt_early", wait_ms=round(early.stats.wait_ms, 1))
+                if live_words.is_live(self.cfg.stt):
+                    live_words.SPARE.warm(self.cfg.stt, self.cfg, 24000)
             if text is None:
                 # Silence is never transcribed (nor sent to a cloud speech service).
                 text = await self.transcribe(pcm) if heard_speech(pcm, 24000) else ""
@@ -773,6 +858,8 @@ class Session:
                 f"{type(exc).__name__}: {exc}"[:300],
                 fallback=failure is None,  # only when transcription itself failed
             )
+        finally:
+            self.preparer.finish()  # also when these words started nothing
 
     async def audio_error(self, short: str, detail: str, fallback: bool = False) -> None:
         """A push-to-talk failure: `short` is the whole line the app's overlay
@@ -1158,6 +1245,14 @@ class Session:
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
         remember them. Live delegation, MCP clients and model-added tasks are not."""
+        prepared = self.preparer.finish(text)
+        try:
+            return await self._start(text, mode, provider, decider, key, user, prepared)
+        finally:
+            if prepared is not None and not prepared.taken:
+                prepared.cancel()
+
+    async def _start(self, text, mode, provider, decider, key, user, prepared):
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
@@ -1173,13 +1268,7 @@ class Session:
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
         if routine is None and key is None and provider is None:
-            # Browser shortcuts need the app input goes to: the target, else
-            # the app the client reports in front (None when it does not say).
-            front = self.state.get("frontmost_app")
-            app = self.target_app or (front if isinstance(front, str) else None)
-            intent = instant.match(
-                text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
-            )
+            intent = self.instant_for(text)
             if intent is not None:
                 if intent.kind == "type":
                     # "type hunter2": the task title holds the value; it is stored as its length.
@@ -1197,6 +1286,8 @@ class Session:
         except Exception:
             self.mode = previous
             raise
+        if prepared is not None and routine is None and key is None and provider is None and mode in (None, previous):
+            b.prepared, prepared.taken = prepared, True
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
@@ -1208,6 +1299,8 @@ class Session:
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
             b.recording = Recording(t.title, self.target_app)
         self.job = asyncio.create_task(self.plan(b, t, routine))
+        if prepared is not None and prepared.taken:
+            self.job.add_done_callback(lambda _: prepared.cancel())  # a task that never got to its first turn
         return self.describe(t)
 
     def note_frames_held(self, reason):

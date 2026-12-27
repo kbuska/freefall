@@ -19,6 +19,7 @@ public:
         QString key;
         QString speech = QStringLiteral("off"); ///< what turns recordings into text, e.g. "whisper:small"
         QString language = QStringLiteral("auto"); ///< what the user speaks, e.g. "en"
+        bool prepareEarly = false; ///< ask the model in a pause, before the user is done talking
         bool operator==(const Choice &) const = default;
     };
 

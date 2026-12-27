@@ -102,6 +102,9 @@ private Q_SLOTS:
         QCOMPARE(env.value(u"OPENROUTER_API_KEY"_s), made);
         QCOMPARE(env.value(u"FREEFALL_APP_KEYS"_s), u"OPENROUTER_API_KEY"_s);
         QCOMPARE(env.value(u"FREEFALL_OWNER_TOKEN"_s), u"t"_s);
+        // The brain asks the model before the user is done talking only when they want it.
+        QCOMPARE(env.value(u"FREEFALL_PREPARE_EARLY"_s), u"0"_s);
+        QCOMPARE(Engine::environment({.spec = u"a:b"_s, .prepareEarly = true}, u"t"_s).value(u"FREEFALL_PREPARE_EARLY"_s), u"1"_s);
         const auto local = Engine::environment({u"ollama:m"_s, {}, {}}, u"t"_s);
         QVERIFY(local.contains(u"FREEFALL_APP_KEYS"_s) && local.value(u"FREEFALL_APP_KEYS"_s).isEmpty());
         qunsetenv("OPENAI_API_KEY");
@@ -190,7 +193,7 @@ private Q_SLOTS:
         QSignalSpy summary(&run, &ClientRun::summarized);
         run.start({.program = script(dir,
                                      "read request\n"
-                                     "echo '{\"event\":\"hello\",\"version\":1}'\n"
+                                     "echo '{\"event\":\"hello\",\"version\":2}'\n"
                                      "echo '{\"event\":\"session\",\"recipients\":[\"OpenRouter\"]}'\n"
                                      "echo '{\"event\":\"state\",\"state\":\"waiting_for_consent\"}'\n"
                                      "read answer\n"
@@ -252,6 +255,37 @@ private Q_SLOTS:
         run.request({}, QByteArrayLiteral("\1\2\3"));
         QVERIFY(ended.wait(5000));
         QCOMPARE(ended.first().first().toString(), u"done"_s);
+    }
+
+    void soundGoesOutWhileTheUserTalksAndWordsComeBack()
+    {
+        QTemporaryDir dir;
+        ClientRun run;
+        QSignalSpy words(&run, &ClientRun::words);
+        QSignalSpy heard(&run, &ClientRun::heard);
+        QSignalSpy ended(&run, &ClientRun::ended);
+        run.prepare({.program = script(dir,
+                                       "read first\n"
+                                       "case \"$first\" in *'\"early\":true'*prepare*) ;; *) exit 1 ;; esac\n"
+                                       "read sound\n"
+                                       "case \"$sound\" in *'\"audio\":\"AQI=\"'*sound*) ;; *) exit 1 ;; esac\n"
+                                       "echo '{\"event\":\"hearing\",\"text\":\"open\"}'\n"
+                                       "read request\n"
+                                       "case \"$request\" in *'\"text\":\"\"'*request*) ;; *) exit 1 ;; esac\n"
+                                       "echo '{\"event\":\"heard\",\"text\":\"open downloads\",\"live\":true}'\n"
+                                       "echo '{\"event\":\"ended\",\"outcome\":\"done\",\"message\":\"\"}'\n"),
+                     .brainUrl = {},
+                     .token = {}},
+                    true);
+        run.sound(QByteArrayLiteral("\1\2"));
+        QVERIFY(words.wait(5000));
+        QCOMPARE(words.first().first().toString(), u"open"_s);
+        QCOMPARE(heard.count(), 0);
+        run.request({}, {}); // all of the recording went ahead
+        QVERIFY(ended.wait(5000));
+        QCOMPARE(ended.first().first().toString(), u"done"_s);
+        QCOMPARE(heard.first().at(0).toString(), u"open downloads"_s);
+        QCOMPARE(heard.first().at(1).toBool(), true);
     }
 
     void earlierRequestsGoAlongUntilTheyAreForgotten()

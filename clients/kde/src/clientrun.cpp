@@ -11,7 +11,7 @@
 
 namespace
 {
-constexpr int protocolVersion = 1; // applink::VERSION
+constexpr int protocolVersion = 2; // applink::VERSION
 constexpr int runSeconds = 1200; // a slow local model; the user has Stop
 constexpr int stopGraceMs = 1500;
 
@@ -108,10 +108,15 @@ void ClientRun::start(const Options &options, const QString &text, const QByteAr
     request(text, recording);
 }
 
-void ClientRun::prepare(const Options &options)
+void ClientRun::prepare(const Options &options, bool early)
 {
     launch(options);
-    send({{QStringLiteral("type"), QStringLiteral("prepare")}});
+    send({{QStringLiteral("type"), QStringLiteral("prepare")}, {QStringLiteral("early"), early}, {QStringLiteral("earlier"), m_earlier}});
+}
+
+void ClientRun::sound(const QByteArray &part)
+{
+    send({{QStringLiteral("type"), QStringLiteral("sound")}, {QStringLiteral("audio"), QString::fromLatin1(part.toBase64())}});
 }
 
 void ClientRun::request(const QString &text, const QByteArray &recording)
@@ -193,8 +198,11 @@ void ClientRun::handle(const QJsonObject &event)
         AppLog::write("request", QStringLiteral("state ") + text("state"));
         Q_EMIT stateChanged(text("state"));
     } else if (kind == QLatin1String("heard")) {
-        AppLog::write("request", QStringLiteral("heard %1 characters").arg(text("text").size()));
-        Q_EMIT heard(text("text"));
+        const bool live = event.value(QLatin1String("live")).toBool();
+        AppLog::write("request", QStringLiteral("heard %1 characters%2").arg(text("text").size()).arg(live ? QStringLiteral(", live") : QString()));
+        Q_EMIT heard(text("text"), live);
+    } else if (kind == QLatin1String("hearing")) {
+        Q_EMIT words(text("text"));
     } else if (kind == QLatin1String("step")) {
         // The verb only: the rest can be what the user wrote.
         const bool ok = event.value(QLatin1String("ok")).toBool();

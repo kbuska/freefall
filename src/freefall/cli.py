@@ -140,6 +140,7 @@ def _key_vendor(spec: str) -> str | None:
     if vendor in {"jev", "typesafe"} and rest.startswith("openrouter:"):
         return "openrouter"
     return {
+        "openrouter-live": "openrouter",
         "openai-decisions": "openai",
         "decisions": "openai",
         "jev": "typesafe",

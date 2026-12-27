@@ -128,6 +128,11 @@ bool Recorder::isBluetooth(const QByteArray &id)
     return id.contains("bluez"); // PipeWire's and PulseAudio's names for them
 }
 
+QByteArray Recorder::soFar() const
+{
+    return m_pcm;
+}
+
 qint64 Recorder::missedMs() const
 {
     return m_missedMs;

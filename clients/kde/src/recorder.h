@@ -41,6 +41,8 @@ public:
     bool isAwake() const;
     /// It delivered something else than exact silence.
     bool hasSound() const;
+    /// What it recorded until now.
+    QByteArray soFar() const;
     /// How much of the time since start() is missing from the recording that
     /// stop() returned: the device was still waking up.
     qint64 missedMs() const;
@@ -57,6 +59,7 @@ public:
     static bool isBluetooth(const QByteArray &id);
 
 Q_SIGNALS:
+    /// There is more sound.
     void levelChanged();
     void awake();
     /// After startWaiting(). What was said just before is in the recording.

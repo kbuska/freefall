@@ -52,6 +52,8 @@ class App : public QObject
     Q_PROPERTY(QString language READ language WRITE setLanguage NOTIFY voiceChanged)
     /// The choices for it: `text` and `value`.
     Q_PROPERTY(QVariantList languages READ languages CONSTANT)
+    /// Ask the model in a pause, so the first step is ready when the user lets go.
+    Q_PROPERTY(bool prepareEarly READ prepareEarly WRITE setPrepareEarly NOTIFY voiceChanged)
     Q_PROPERTY(SpeechModel *speechModel READ speechModel CONSTANT)
     /// The model for clicking that Freefall can set up in Ollama, and which one.
     Q_PROPERTY(SpeechModel *screenModel READ screenModel CONSTANT)
@@ -68,6 +70,8 @@ class App : public QObject
     Q_PROPERTY(qreal level READ level NOTIFY levelChanged)
     /// What the sign above all windows says; empty: no sign.
     Q_PROPERTY(QString signText READ signText NOTIFY signChanged)
+    /// What the user said so far, when it is known while they talk.
+    Q_PROPERTY(QString words READ words NOTIFY wordsChanged)
     /// The answer to a request spoken with the shortcut, shown above all
     /// windows instead of in Freefall's own. Empty: none.
     Q_PROPERTY(QString answer READ answer NOTIFY answerChanged)
@@ -125,6 +129,8 @@ public:
     QString language() const;
     void setLanguage(const QString &code);
     QVariantList languages() const;
+    bool prepareEarly() const;
+    void setPrepareEarly(bool prepare);
     SpeechModel *speechModel();
     SpeechModel *screenModel();
     QString screenModelSpec() const;
@@ -137,6 +143,7 @@ public:
     bool hearing() const;
     qreal level() const;
     QString signText() const;
+    QString words() const;
     QString answer() const;
     QString answerTo() const;
     bool answerIsMarkdown() const;
@@ -187,6 +194,7 @@ Q_SIGNALS:
     void listeningChanged();
     void levelChanged();
     void signChanged();
+    void wordsChanged();
     void answerChanged();
     /// The drawings that follow are for this area of the desktop (the monitor
     /// that Freefall looks at), as `[x, y, w, h]`.
@@ -209,6 +217,11 @@ private:
     /// Get the key and the engine for the request that begins or is spoken now.
     void getReady();
     void finishTalking();
+    /// Give the client what was recorded since the last time.
+    void passSound();
+    /// The part of `recording` that the client does not have yet.
+    QByteArray rest(const QByteArray &recording) const;
+    void setWords(const QString &words);
     /// Whether spoken requests can work; tells the user what is missing.
     bool voiceReady();
     void talkingStarted();
@@ -266,6 +279,10 @@ private:
     int m_requests = 0; ///< tells a request from the one before it
     QString m_request; ///< waiting for the key or the engine
     QByteArray m_recording; ///< the same, for a spoken request
+    qsizetype m_passed = 0; ///< how much of the recording the client has
+    QString m_words;
+    bool m_heardLive = false; ///< the words came while the user talked
+    bool m_prepareEarly = true;
     bool m_spoken = false; ///< this request, and it is not text yet
     QString m_clientState; ///< what the client said while the user talked
     bool m_quietStop = false; ///< a tap on the talk key is no request to report on
