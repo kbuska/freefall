@@ -1,6 +1,7 @@
 #include "app.h"
 #include "applog.h"
 #include "drawingitem.h"
+#include "stayopen.h"
 
 #include <KAboutData>
 #include <KDBusService>
@@ -249,10 +250,20 @@ int main(int argc, char **argv)
     QObject::connect(&app, &App::stateChanged, &tray, update);
     update();
 
-    QObject::connect(&app, &App::showRequested, window, [window] {
+    auto *stayOpen = new StayOpen(window);
+    QObject::connect(stayOpen, &StayOpen::failed, &app, &App::couldNotStayOpen);
+    QObject::connect(&app, &App::showRequested, window, [window, stayOpen] {
+        stayOpen->back(true);
         show(window);
     });
-    QObject::connect(&app, &App::hideRequested, window, &QWindow::hide);
+    QObject::connect(&app, &App::hideRequested, window, [&app, window, stayOpen] {
+        app.stayOpen() ? stayOpen->aside(app.acting()) : window->hide();
+    });
+    QObject::connect(&app, &App::stateChanged, stayOpen, [&app, stayOpen] {
+        if (!app.busy()) {
+            stayOpen->back();
+        }
+    });
     QObject::connect(&service, &KDBusService::activateRequested, window, [window] {
         show(window);
     });

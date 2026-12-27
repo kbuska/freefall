@@ -5,6 +5,7 @@
 
 #include <KConfigGroup>
 #include <KLocalizedString>
+#include <KWindowSystem>
 #include <QLocale>
 #include <QRegularExpression>
 #include <QTimer>
@@ -261,6 +262,31 @@ void App::setActing(bool acting)
         m_acting = acting;
         Q_EMIT actingChanged();
     }
+}
+
+bool App::canStayOpen()
+{
+    return KWindowSystem::isPlatformWayland(); // KWin's; checked again each time
+}
+
+bool App::stayOpen() const
+{
+    return canStayOpen() && group(m_config).readEntry("StayOpen", false);
+}
+
+void App::setStayOpen(bool stay)
+{
+    if (stay != stayOpen()) {
+        auto settings = group(m_config);
+        settings.writeEntry("StayOpen", stay);
+        m_config->sync();
+        Q_EMIT stayOpenChanged();
+    }
+}
+
+void App::couldNotStayOpen()
+{
+    m_messages.add(Messages::Note, i18n("The window hid for this request: Plasma could not keep it out of the picture or hand the keyboard to another window. Keeping it open needs Plasma 6.6 or newer."));
 }
 
 bool App::canAct() const

@@ -36,6 +36,13 @@ Freefall's window hides for every request, also with the switch off: it would
 cover what you ask about. It comes back at the end, unless the answer is above
 your windows (after the shortcut, or when something is drawn).
 
+**Keep open** at the top of the window leaves it open instead, so you can watch
+each step. It needs Plasma 6.6 or newer on Wayland, which leaves the window out
+of the picture the model gets. While Freefall clicks and types, the window stays
+above the others and clicks go through it, yours too: use the stop key. What it
+covers can still be what Freefall points at, so put it to the side or on another
+monitor. If Plasma can't do this, the window hides as before.
+
 Ask "where is ..." or "how do I ..." and the model can mark the place: boxes,
 circles, arrows, numbered steps, labels and ink, over all windows. Clicks and
 keys go through them. They go away with the answer above your windows, with your
@@ -132,8 +139,6 @@ To remove it: `xargs rm < clients/kde/build/install_manifest.txt`.
 
 ## Known limits
 
-- When it only plans, Freefall's own window is in the picture it sends. Keep it
-  off what you are asking about.
 - On Wayland, password manager windows are **not** hidden from the picture.
   Close them first.
 - Local models get a smaller screenshot (at most 1280 px wide), because a

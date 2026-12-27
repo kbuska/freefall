@@ -49,6 +49,15 @@ Kirigami.ApplicationWindow {
                 onTriggered: root.openSettings()
             },
             Kirigami.Action {
+                text: i18n("Keep open")
+                icon.name: "window-pin"
+                tooltip: i18n("Keep this window open while Freefall works. The model does not see it.")
+                visible: root.app.canStayOpen
+                checkable: true
+                checked: root.app.stayOpen
+                onToggled: root.app.stayOpen = checked
+            },
+            Kirigami.Action {
                 text: i18n("Clear")
                 icon.name: "edit-clear-history"
                 displayHint: Kirigami.DisplayHint.AlwaysHide
@@ -75,9 +84,10 @@ Kirigami.ApplicationWindow {
                 visible: list.count === 0
                 icon.name: "ai.freefall.app"
                 text: i18n("What do you want to do?")
-                explanation: root.app.acting
-                    ? i18n("Freefall looks at your screen, then clicks and types for you. Its window hides meanwhile.")
-                    : i18n("Freefall looks at your screen and shows you what to do. It doesn't click or type. Its window hides meanwhile.")
+                explanation: (root.app.acting
+                    ? i18n("Freefall looks at your screen, then clicks and types for you.")
+                    : i18n("Freefall looks at your screen and shows you what to do. It doesn't click or type."))
+                    + (root.app.stayOpen ? "" : " " + i18n("Its window hides meanwhile."))
             }
         }
 

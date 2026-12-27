@@ -36,6 +36,9 @@ class App : public QObject
     Q_PROPERTY(bool acting READ acting WRITE setActing NOTIFY actingChanged)
     /// The demo has no real screen, and without a stop shortcut nothing could
     /// stop Freefall while its window is out of the way.
+    /// The window stays open while Freefall works, where the desktop allows it.
+    Q_PROPERTY(bool stayOpen READ stayOpen WRITE setStayOpen NOTIFY stayOpenChanged)
+    Q_PROPERTY(bool canStayOpen READ canStayOpen CONSTANT)
     Q_PROPERTY(bool canAct READ canAct NOTIFY actingChanged)
     Q_PROPERTY(QString stopShortcut READ stopShortcut NOTIFY actingChanged)
     /// Who turns what the user says into text. Off until the user picks one.
@@ -94,6 +97,11 @@ public:
     bool acting() const;
     void setActing(bool acting);
     bool canAct() const;
+    bool stayOpen() const;
+    void setStayOpen(bool stay);
+    static bool canStayOpen();
+    /// The desktop could not keep it out of the picture, so it hid.
+    void couldNotStayOpen();
     QString stopShortcut() const;
     void setStopShortcut(const QString &keys);
     Voice voice() const;
@@ -157,6 +165,7 @@ Q_SIGNALS:
     void choiceChanged();
     void keyChanged();
     void actingChanged();
+    void stayOpenChanged();
     void voiceChanged();
     void listeningChanged();
     void levelChanged();
