@@ -8,6 +8,9 @@ turned into numbers with a second, short question in the same conversation.
 The server still holds the screenshot from the first one, so the second costs
 a few dozen tokens, not another look at the screen.
 
+It also gives an area as two corners, also when the prompt asks for a corner
+and a size, so it is asked for corners and those become a size here.
+
 Only the provider knows about this: the brain sends its usual prompt and gets
 ordinary `click X Y` lines back, which pass the same safety gate.
 """
@@ -41,6 +44,10 @@ _PROMPT_LINES = (
     ("move X Y\n", 'move "target"\n'),
 )
 
+# Lines that take an area: corner and size in the grammar, two corners here.
+_AREA_VERBS = ("box", "highlight", "inspect", "copy")
+_AREA = re.compile(rf"^(\s*(?:{'|'.join(_AREA_VERBS)})\s+)(\d+)[\s,]+(\d+)[\s,]+(\d+)[\s,]+(\d+)(?![\d.])(.*)$", re.I)
+
 _NAMED = re.compile(
     r"^\s*(?:[-*]\s+|\d+[.)]\s+|`)?(click|rightclick|right_click|double|move)\s+(?!#|[-\d(\[])(.+)$", re.I
 )
@@ -56,7 +63,20 @@ def finds_by_name(model: str) -> bool:
 def named_prompt(system: str) -> str:
     for numbers, name in _PROMPT_LINES:
         system = system.replace(numbers, name, 1)
+    for verb in _AREA_VERBS:
+        system = system.replace(f"{verb} X Y W H", f"{verb} X1 Y1 X2 Y2")
     return system
+
+
+def sized_area(line: str) -> str:
+    """`box X1 Y1 X2 Y2` as `box X Y W H`; any other line as it is."""
+    m = _AREA.match(line)
+    if not m:
+        return line
+    x1, y1, x2, y2 = (int(m.group(i)) for i in range(2, 6))
+    if x2 <= x1 or y2 <= y1:  # no second corner: a size after all
+        return line
+    return f"{m.group(1)}{x1} {y1} {x2 - x1} {y2 - y1}{m.group(6)}"
 
 
 def named_target(line: str) -> tuple[str, str] | None:
@@ -124,12 +144,12 @@ class LocatingProvider(OpenAICompatibleProvider):
                 if waiting or named_target(line):
                     waiting.append(line)
                 else:
-                    yield line + "\n"
+                    yield sized_area(line) + "\n"
         if rest:
             if waiting or named_target(rest):
                 waiting.append(rest)
             else:
-                yield rest
+                yield sized_area(rest)
         if not waiting:
             return
         # The questions below replace the timing the caller reads for this turn.
@@ -140,7 +160,7 @@ class LocatingProvider(OpenAICompatibleProvider):
             for line in waiting:
                 named = named_target(line)
                 if named is None:
-                    yield line + "\n"
+                    yield sized_area(line) + "\n"
                     continue
                 if located == MAX_LOCATES:
                     break

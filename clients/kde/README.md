@@ -171,7 +171,9 @@ same from a terminal, in this folder:
   larger one can take minutes on a small graphics card. Holo gets the full
   size (at most 1920 px): with less it misses small controls.
 - Holo is good at one clear step ("choose Dark Style"). It is weak at working
-  out several steps by itself. Pointing and drawing with it are not tested.
+  out several steps by itself, and at a request that leans on the one before
+  it ("now turn it on"): name the control instead. Asked where something is, it
+  draws a box around it, usually with no written answer.
 - `OLLAMA_API_KEY` and other keys in your shell are not used: only the key
   saved in the app reaches the brain.
 

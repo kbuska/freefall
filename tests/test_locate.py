@@ -12,7 +12,14 @@ from freefall.commands import parse_all
 from freefall.config import Config
 from freefall.providers import _http, get_provider
 from freefall.providers.base import Message
-from freefall.providers.locate import LocatingProvider, finds_by_name, named_prompt, named_target, read_point
+from freefall.providers.locate import (
+    LocatingProvider,
+    finds_by_name,
+    named_prompt,
+    named_target,
+    read_point,
+    sized_area,
+)
 from freefall.types import Frame
 
 SPEC = "ollama:holo3.1-freefall:4b"
@@ -128,3 +135,19 @@ def test_holo_only_and_the_prompt_still_has_the_lines_it_replaces():
     for platform in ("linux", "macos", "windows"):
         prompt = named_prompt(system_prompt("norm1000", platform=platform))
         assert all(f'\n{verb} "target"' in prompt for verb in ("click", "rightclick", "double", "move"))
+        assert '\nbox X1 Y1 X2 Y2 "label"' in prompt and "\ninspect X1 Y1 X2 Y2 " in prompt
+
+
+def test_an_area_given_as_corners_becomes_a_size(monkeypatch):
+    """Live: `box 722 504 734 514` for a button at 704-727, 503-513."""
+    out, _ = run(
+        monkeypatch, ['box 722 504 734 514 "Choose"\nclick "Choose"\ninspect 0 900 1000 1000', '{"x":715,"y":508}']
+    )
+    assert out == 'box 722 504 12 10 "Choose"\nclick 715 508\ninspect 0 900 1000 100\n'
+    [box, *_] = parse_all(out, width=1728, height=1080, space="norm1000")
+    assert (box.args["w"], box.args["h"]) == (21, 11)
+
+
+@pytest.mark.parametrize("line", ["box 700 500 40 20", 'box #4 "Save"', "arrow 1 2 30 40", "circle 5 5 9", "box 1 2 3"])
+def test_other_drawings_stay_as_they_are(line):
+    assert sized_area(line) == line

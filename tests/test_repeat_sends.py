@@ -176,6 +176,17 @@ def test_a_spoken_answer_ends_a_task_that_names_no_action():
     assert result.status == "unverified"
 
 
+def test_the_same_drawing_twice_ends_a_question_but_not_an_action():
+    """Live with Holo 3.1 4B: it boxed the right switch and never wrote done."""
+    turns = ['box 894 102 44 20 "Dark Style"\n'] * 3
+    for task in ("Where do I turn on Dark Style?", "How do I turn on Dark Style?"):
+        brain, _, _, _ = _brain(turns, step_done=0.9)
+        result = asyncio.run(brain.run(task))
+        assert (result.status, result.turns, result.summary) == ("done", 2, "shown")
+    brain, _, _, _ = _brain(turns, step_done=0.9)
+    assert asyncio.run(brain.run("Turn on Dark Style.")).status == "stuck"
+
+
 def test_a_drawing_is_the_answer_to_a_show_task():
     brain, _, _, _ = _brain(['circle 636 515 37\ndone "The Gmail icon is circled."\n'], step_done=0.9)
     result = asyncio.run(brain.run("Can you show me where the Gmail icon is? Circle it."))
