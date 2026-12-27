@@ -7,6 +7,7 @@ import hashlib
 import os
 import re
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -53,6 +54,20 @@ def test_install_downloads_a_pinned_revision_and_reports_progress(files):
     assert steps == sorted(steps) and steps[-1] == 1.0
     local_speech.remove(SPEC)
     assert not local_speech.installed(SPEC)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
+def test_a_download_before_the_first_start_leaves_a_folder_the_brain_accepts(files, monkeypatch, tmp_path):
+    monkeypatch.delenv("FREEFALL_MODELS_DIR")
+    monkeypatch.setattr(local_speech.sys, "platform", "linux")
+    monkeypatch.setattr(local_speech.Path, "home", lambda: tmp_path)
+    old = os.umask(0o002)
+    try:
+        local_speech.install(SPEC, http=web(files))
+    finally:
+        os.umask(old)
+    assert (tmp_path / ".freefall").stat().st_mode & 0o777 == 0o700
+    assert local_speech.installed(SPEC)
 
 
 def test_overlapping_speech_installs_keep_each_download_intact(files):

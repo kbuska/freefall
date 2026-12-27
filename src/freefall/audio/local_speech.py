@@ -270,7 +270,10 @@ def install(
     model = MODELS[spec]
     folder = model_dir(spec)
     try:
-        folder.mkdir(parents=True, exist_ok=True)
+        # The data folder first: `parents=True` would make it with the default
+        # umask, and the brain refuses to start on one that others can write to.
+        for made in (folder.parent.parent, folder.parent, folder):
+            made.mkdir(mode=0o700, parents=True, exist_ok=True)
     except OSError as exc:
         raise LocalSpeechError(f"Cannot create the speech model folder: {exc.strerror or exc}") from exc
     total = sum(size for _, size, _ in model.files.values())
