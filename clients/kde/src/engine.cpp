@@ -1,5 +1,7 @@
 #include "engine.h"
 
+#include "applog.h"
+
 #include <KLocalizedString>
 #include <QFileInfo>
 #include <QRandomGenerator>
@@ -119,9 +121,12 @@ void Engine::start()
     m_process->setProcessEnvironment(environment(m_choice, m_token));
     m_process->setProcessChannelMode(QProcess::MergedChannels);
     connect(m_process, &QProcess::readyRead, this, [this] {
-        // Read so the pipe never fills. Only a start-up error is kept.
+        // The brain hides typed values in what it prints (scrub_console).
         while (m_process->canReadLine()) {
             const QString line = QString::fromUtf8(m_process->readLine()).trimmed();
+            if (!line.isEmpty()) {
+                AppLog::write("engine", line);
+            }
             if (line.startsWith(QLatin1String("brain listening"))) {
                 m_listening = true;
             } else if (line.startsWith(QLatin1String("error:"))) {
@@ -129,7 +134,8 @@ void Engine::start()
             }
         }
     });
-    connect(m_process, &QProcess::finished, this, [this] {
+    connect(m_process, &QProcess::finished, this, [this](int code) {
+        AppLog::write("engine", QStringLiteral("ended by itself, code %1").arg(code));
         const bool starting = !m_ready;
         m_process->deleteLater();
         m_process = nullptr;
@@ -139,6 +145,7 @@ void Engine::start()
             fail(m_lastError.isEmpty() ? i18n("Freefall's engine stopped while it was starting.") : m_lastError);
         }
     });
+    AppLog::write("engine", QStringLiteral("start: model %1, speech %2, language %3").arg(m_choice.spec, m_choice.speech, m_choice.language));
     m_process->start(m_program,
                      {QStringLiteral("serve"),
                       QStringLiteral("--host"),
@@ -193,5 +200,6 @@ void Engine::stop()
 
 void Engine::fail(const QString &why)
 {
+    AppLog::write("engine", QStringLiteral("failed: ") + why);
     Q_EMIT failed(why);
 }

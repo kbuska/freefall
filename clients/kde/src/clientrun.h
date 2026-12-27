@@ -1,8 +1,11 @@
 #pragma once
 
 #include <QJsonObject>
+#include <QPoint>
 #include <QProcess>
 #include <QStringList>
+
+#include <optional>
 
 /// One request: a `freefall-linux app` process and its JSON lines
 /// (clients/core/src/applink.rs). This class only passes them on; the client
@@ -18,6 +21,8 @@ public:
         QString token;
         bool draw = true; ///< the app shows drawings on the screen
         bool fakeScreen = false;
+        std::optional<QPoint> screen = std::nullopt; ///< look at the monitor with this corner; empty: there is only one
+        bool pickScreens = false; ///< ask again which monitors to share
         int maxWidth = 0; ///< 0: the client's default
         bool act = false; ///< click and type for real, not only plan
     };
@@ -31,6 +36,8 @@ public:
     /// sends nothing of the screen before request().
     void prepare(const Options &options);
     void request(const QString &text, const QByteArray &recording = {});
+    /// Earlier requests and how they went, for the requests from now on.
+    void setEarlier(const QString &earlier);
     void answerConsent(bool accept);
     void answerConfirm(const QString &id, bool approve, bool allowTyping);
     /// Asks the client to stop, and ends it when it does not answer (a
@@ -56,6 +63,8 @@ Q_SIGNALS:
     void errorReported(const QString &message);
     /// What the model says it did, before a run ends well. Not every model does.
     void summarized(const QString &text);
+    /// The corner of the monitor it looks at, after a request for one.
+    void looksAt(const QPoint &corner);
     /// Something to draw on the screen, or to erase from it (drawing.h).
     void drawn(const QVariantMap &drawing);
     /// Once per run, last.
@@ -68,5 +77,6 @@ private:
     void finish(const QString &outcome, const QString &message);
 
     QProcess *m_process = nullptr;
+    QString m_earlier;
     bool m_stopping = false;
 };

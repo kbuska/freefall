@@ -12,6 +12,10 @@ sudo dnf install ./freefall-kde-*.x86_64.rpm
 Then open **Freefall** from the application launcher. To remove it:
 `sudo dnf remove freefall-kde`.
 
+The same command installs a newer file over an older one. Quit Freefall first
+(tray icon > Quit): a closed window stays in the tray, and opening Freefall
+again would only show that old one.
+
 ### If you installed it from source before
 
 Quit Freefall (tray icon > Quit), then remove the old one:

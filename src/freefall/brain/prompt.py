@@ -149,6 +149,7 @@ LINUX_OPEN_COMMAND_LINE = 'open "Name" | open "https://example.com"   (open an a
 LINUX_SHOW_ME = """- When the user asks where something is or how to do something, show it instead of doing it: box or arrow the place (step 1, step 2 for several), then answer and done. Marks and answers always reach the user, in dry-run too, so never reply that you cannot show it.
 - The whole desktop counts, not only the app in front: the panel, its app launcher, the clock and the small system tray icons (sound, network, battery), usually along the bottom edge. For the volume, box the speaker icon.
 - If the place itself is not visible, mark the visible thing that leads there (a menu, an icon, the app launcher) and write the remaining steps in the answer. If a small icon is hard to tell, inspect that area first. Never mark a place that is not in the screenshot; then only answer.
+- You see one monitor, and the user may have more. Not every monitor has a panel: when this screenshot shows none, never guess where it would be. Mark nothing; answer that it is on another monitor, and that Freefall looks at the monitor with the mouse pointer: move it there and ask again.
 - Freefall's own window and its small "Listening" or "Got it" sign may be on screen. The user never asks about them.
 """
 

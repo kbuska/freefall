@@ -49,6 +49,15 @@ Kirigami.ApplicationWindow {
                 onTriggered: root.openSettings()
             },
             Kirigami.Action {
+                text: i18n("Keep open")
+                icon.name: "window-pin"
+                tooltip: i18n("Keep this window open while Freefall works. The model does not see it.")
+                visible: root.app.canStayOpen
+                checkable: true
+                checked: root.app.stayOpen
+                onToggled: root.app.stayOpen = checked
+            },
+            Kirigami.Action {
                 text: i18n("Clear")
                 icon.name: "edit-clear-history"
                 displayHint: Kirigami.DisplayHint.AlwaysHide
@@ -75,9 +84,10 @@ Kirigami.ApplicationWindow {
                 visible: list.count === 0
                 icon.name: "ai.freefall.app"
                 text: i18n("What do you want to do?")
-                explanation: root.app.acting
-                    ? i18n("Freefall looks at your screen, then clicks and types for you. Its window hides meanwhile.")
-                    : i18n("Freefall looks at your screen and shows you what to do. It doesn't click or type. Its window hides meanwhile.")
+                explanation: (root.app.acting
+                    ? i18n("Freefall looks at your screen, then clicks and types for you.")
+                    : i18n("Freefall looks at your screen and shows you what to do. It doesn't click or type."))
+                    + (root.app.stayOpen ? "" : " " + i18n("Its window hides meanwhile."))
             }
         }
 
@@ -166,16 +176,16 @@ Kirigami.ApplicationWindow {
 
                     visible: !root.app.busy || root.app.listening
                     icon.name: "audio-input-microphone"
-                    text: i18n("Hold to talk")
+                    text: root.app.handsFree ? i18n("Stop listening") : i18n("Hold to talk")
                     display: Controls.AbstractButton.IconOnly
-                    highlighted: root.app.listening
+                    highlighted: root.app.listening || root.app.handsFree
                     // The field gets the focus back when the window does;
                     // Space on this button works like the mouse.
                     onPressed: root.app.startTalking(true)
                     onReleased: root.app.stopTalking()
                     onCanceled: root.app.stopTalking()
                     Controls.ToolTip.text: root.app.talkShortcut.length > 0
-                        ? i18nc("%1 is a key combination", "Hold and talk, or hold %1 anywhere", root.app.talkShortcut)
+                        ? i18nc("%1 is a key combination", "Hold and talk, or hold %1 anywhere. A short tap keeps listening.", root.app.talkShortcut)
                         : text
                     Controls.ToolTip.visible: hovered && !pressed
                     Controls.ToolTip.delay: Kirigami.Units.toolTipDelay

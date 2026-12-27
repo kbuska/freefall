@@ -1,5 +1,7 @@
 #include "recorder.h"
 
+#include "applog.h"
+
 #include <KLocalizedString>
 #include <QAudioDevice>
 #include <QAudioFormat>
@@ -12,6 +14,7 @@
 namespace
 {
 constexpr int bufferSeconds = 5;
+constexpr int beforeTalkMs = SpeechGate::startMs + 600; // kept while nobody talks
 }
 
 Recorder::Recorder(QObject *parent)
@@ -43,6 +46,7 @@ QString Recorder::start()
     if (!device.isFormatSupported(format)) {
         return i18n("Freefall can't record from %1. Pick another microphone in System Settings > Sound.", device.description());
     }
+    AppLog::write("microphone", QStringLiteral("open: ") + device.description());
     m_source = std::make_unique<QAudioSource>(device, format);
     // Room for what arrives while the window hides and the client starts: a
     // full buffer throws the user's first words away.
@@ -69,12 +73,24 @@ QString Recorder::start()
     return {};
 }
 
+QString Recorder::startWaiting()
+{
+    const QString why = start();
+    if (why.isEmpty()) {
+        m_gate.emplace(rate);
+        m_talked = false;
+        m_limit.stop(); // it counts from the first word
+    }
+    return why;
+}
+
 QByteArray Recorder::stop()
 {
     if (m_input) {
         read();
     }
-    m_missedMs = std::max<qint64>(0, m_started.elapsed() - m_pcm.size() * 1000 / (qsizetype(rate) * qsizetype(sizeof(qint16))));
+    m_missedMs = m_gate ? 0 : std::max<qint64>(0, m_started.elapsed() - m_pcm.size() * 1000 / (qsizetype(rate) * qsizetype(sizeof(qint16))));
+    AppLog::write("microphone", QStringLiteral("recorded %1 ms, missed %2 ms, %3").arg(m_pcm.size() * 1000 / (qsizetype(rate) * qsizetype(sizeof(qint16)))).arg(m_missedMs).arg(m_hasSound ? QStringLiteral("with sound") : QStringLiteral("silent")));
     close();
     return std::exchange(m_pcm, {});
 }
@@ -143,15 +159,29 @@ void Recorder::read()
     m_hasSound = m_hasSound || std::any_of(chunk.cbegin(), chunk.cend(), [](char byte) {
                      return byte != 0;
                  });
-    if (!m_awake && (m_hasSound || m_pcm.size() >= qsizetype(rate) * 2)) {
+    if (!m_awake && (m_hasSound || m_pcm.size() >= qsizetype(rate) * 2 || (m_gate && m_started.hasExpired(1000)))) {
         m_awake = true;
         Q_EMIT awake();
+    }
+    if (!m_gate) {
+        return;
+    }
+    const auto event = m_gate->feed(chunk);
+    if (!m_talked && event == SpeechGate::Nothing) {
+        m_pcm = m_pcm.last(std::min(m_pcm.size(), qsizetype(rate) * 2 * beforeTalkMs / 1000));
+    } else if (event == SpeechGate::Started) {
+        m_talked = true;
+        m_limit.start();
+        Q_EMIT talkStarted();
+    } else if (event == SpeechGate::Ended) {
+        Q_EMIT talkEnded();
     }
 }
 
 void Recorder::close()
 {
     m_limit.stop();
+    m_gate.reset();
     if (m_source) {
         m_source->disconnect(this);
         m_input = nullptr;

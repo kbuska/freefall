@@ -36,6 +36,13 @@ Freefall's window hides for every request, also with the switch off: it would
 cover what you ask about. It comes back at the end, unless the answer is above
 your windows (after the shortcut, or when something is drawn).
 
+**Keep open** at the top of the window leaves it open instead, so you can watch
+each step. It needs Plasma 6.6 or newer on Wayland, which leaves the window out
+of the picture the model gets. While Freefall clicks and types, the window stays
+above the others and clicks go through it, yours too: use the stop key. What it
+covers can still be what Freefall points at, so put it to the side or on another
+monitor. If Plasma can't do this, the window hides as before.
+
 Ask "where is ..." or "how do I ..." and the model can mark the place: boxes,
 circles, arrows, numbered steps, labels and ink, over all windows. Clicks and
 keys go through them. They go away with the answer above your windows, with your
@@ -55,10 +62,24 @@ Pick one in the settings under **Voice**:
   waits while the model loads.
 
 The microphone is open only while you hold the key or the button, for at most
-two minutes, and a sign with a level bar is above all windows for that long.
+two minutes, or in hands-free listening, and a sign with a level bar is above all windows for that long.
 Start talking when it says **Listening**: before that, the microphone is still
 turning on. While you talk, Freefall already connects and opens the screen, but
 sends nothing of it before you let go.
+
+**Hands-free:** tap the key or the button instead of holding it, and Freefall
+keeps listening. Say what you want and pause for a second: it does that, then
+listens for the next one. Tap again, press the stop key or say "stop listening"
+to end it. It also ends after three minutes without talk. It can't tell your
+voice from others, or from a video, so think of that when **Click and type for
+me** is on. With Whisper through OpenRouter, everything it takes for talk goes
+there.
+
+**Follow-ups:** Freefall remembers your last six requests and how they went for
+half an hour, so "now close it" or "the second one" makes sense. They go to the
+model with your next request, are never written to disk, and are forgotten when
+you clear the window, change the model or quit.
+
 Recordings are never written to disk. The stop key throws one away. What
 Freefall heard appears in the window as your request; with **Click and type for
 me** on, it acts on it at once.
@@ -95,6 +116,20 @@ client in this folder, so keep the folder where it is (or run `make
 kde-install` again after moving it). It needs Qt 6.6 and KDE Frameworks 6.8
 or later.
 
+The brain runs on Python 3.12 or 3.13 in the `.venv` folder, because Whisper on
+this computer has no engine for newer versions. If Fedora's own Python is
+newer, `make kde-install` lets uv download the right one, and it makes an older
+`.venv` again when its version does not fit.
+
+With several monitors, Freefall looks at the one your mouse is on when you ask,
+and draws there. Without **Click and type for me**, Plasma asks once which
+monitors to share: tick all of them. **Choose monitors again** in the settings
+brings that question back.
+
+When something goes wrong, `~/.local/state/freefall/freefall-kde.log` says what
+the engine printed and how each request went. It stays on your computer, and
+has no keys, pictures or recordings.
+
 To remove it: `make kde-uninstall`. Settings and the saved key stay.
 
 ## First run
@@ -110,8 +145,6 @@ To remove it: `make kde-uninstall`. Settings and the saved key stay.
 
 ## Known limits
 
-- When it only plans, Freefall's own window is in the picture it sends. Keep it
-  off what you are asking about.
 - On Wayland, password manager windows are **not** hidden from the picture.
   Close them first.
 - Local models get a smaller screenshot (at most 1280 px wide), because a

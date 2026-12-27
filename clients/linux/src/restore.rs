@@ -47,6 +47,8 @@ pub struct Key {
     /// Private mode: the `--private` name the window was picked for. None is
     /// full screen (a monitor source).
     pub window_for: Option<String>,
+    /// Full screen, with several monitors to choose from in one session.
+    pub several: bool,
 }
 
 impl Key {
@@ -54,7 +56,14 @@ impl Key {
         Key {
             remote,
             window_for: window_for.map(str::to_string),
+            several: false,
         }
+    }
+
+    /// The same kind of session with several monitors. Its own file: a token
+    /// for one monitor would restore only that one.
+    pub fn several(self) -> Key {
+        Key { several: true, ..self }
     }
 
     /// The file name: kind, source and, for a window, the SHA-256 of the
@@ -63,6 +72,7 @@ impl Key {
     pub fn file_name(&self) -> String {
         let kind = if self.remote { "remote-desktop" } else { "screencast" };
         match &self.window_for {
+            None if self.several => format!("{kind}-monitors.token"),
             None => format!("{kind}-monitor.token"),
             Some(name) => format!(
                 "{kind}-window-{}.token",
@@ -331,6 +341,8 @@ mod tests {
             Key::new(false, Some("gedit")),
             Key::new(true, Some("gedit")),
             Key::new(false, Some("firefox")),
+            Key::new(false, None).several(),
+            Key::new(true, None).several(),
         ]
         .iter()
         .map(Key::file_name)

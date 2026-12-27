@@ -1,5 +1,6 @@
 #include "speechmodel.h"
 
+#include "applog.h"
 #include "engine.h"
 
 #include <KLocalizedString>
@@ -100,6 +101,7 @@ void SpeechModel::run(const QString &action)
         if (!ok && m_problem.isEmpty()) {
             m_problem = i18n("The speech model could not be set up. Check the internet connection and try again.");
         }
+        AppLog::write("speech model", QStringLiteral("%1 %2: %3").arg(m_action, m_spec, !m_problem.isEmpty() ? m_problem : m_ready ? QStringLiteral("ready") : QStringLiteral("not downloaded")));
         end();
         Q_EMIT changed();
     };
