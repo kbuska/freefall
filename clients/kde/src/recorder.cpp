@@ -14,6 +14,7 @@
 namespace
 {
 constexpr int bufferSeconds = 5;
+constexpr int headsetMs = 4000;
 constexpr int beforeTalkMs = SpeechGate::startMs + 600; // kept while nobody talks
 }
 
@@ -46,7 +47,8 @@ QString Recorder::start()
     if (!device.isFormatSupported(format)) {
         return i18n("Freefall can't record from %1. Pick another microphone in System Settings > Sound.", device.description());
     }
-    AppLog::write("microphone", QStringLiteral("open: ") + device.description());
+    m_headset = isBluetooth(device.id());
+    AppLog::write("microphone", QStringLiteral("open: ") + device.description() + (m_headset ? QStringLiteral(" (Bluetooth)") : QString()));
     m_source = std::make_unique<QAudioSource>(device, format);
     // Room for what arrives while the window hides and the client starts: a
     // full buffer throws the user's first words away.
@@ -116,6 +118,16 @@ bool Recorder::hasSound() const
     return m_hasSound;
 }
 
+bool Recorder::isHeadset() const
+{
+    return m_headset;
+}
+
+bool Recorder::isBluetooth(const QByteArray &id)
+{
+    return id.contains("bluez"); // PipeWire's and PulseAudio's names for them
+}
+
 qint64 Recorder::missedMs() const
 {
     return m_missedMs;
@@ -155,11 +167,13 @@ void Recorder::read()
     m_level = levelOf(chunk);
     Q_EMIT levelChanged();
     // A device that is waking up sends exact silence at first. So does one
-    // with a noise filter in a quiet room, so a second of it is enough.
+    // with a noise filter in a quiet room, so a second of it is enough. A
+    // headset can take longer than that.
+    const int silentMs = m_headset ? headsetMs : 1000;
     m_hasSound = m_hasSound || std::any_of(chunk.cbegin(), chunk.cend(), [](char byte) {
                      return byte != 0;
                  });
-    if (!m_awake && (m_hasSound || m_pcm.size() >= qsizetype(rate) * 2 || (m_gate && m_started.hasExpired(1000)))) {
+    if (!m_awake && (m_hasSound || m_pcm.size() >= qsizetype(rate) * 2 * silentMs / 1000 || (m_gate && m_started.hasExpired(silentMs)))) {
         m_awake = true;
         Q_EMIT awake();
     }

@@ -129,6 +129,12 @@ Kirigami.ApplicationWindow {
                 }
             }
 
+            DoItRow {
+                Layout.fillWidth: true
+                Layout.margins: Kirigami.Units.largeSpacing
+                app: root.app
+            }
+
             RowLayout {
                 Layout.fillWidth: true
                 Layout.leftMargin: Kirigami.Units.largeSpacing
