@@ -17,6 +17,9 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusReply>
 #include <QMenu>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -107,6 +110,25 @@ QScreen *screenAt(const QVariantList &area)
     return QGuiApplication::primaryScreen();
 }
 
+/// Where the monitor with the mouse is, or nothing with only one monitor. KWin
+/// knows; a Wayland window sees the mouse only over itself.
+std::optional<QPoint> screenInUse()
+{
+    const QList<QScreen *> screens = QGuiApplication::screens();
+    if (screens.size() < 2 || !KWindowSystem::isPlatformWayland()) {
+        return std::nullopt;
+    }
+    constexpr int answerMs = 300; // it normally takes less than one
+    const auto call = QDBusMessage::createMethodCall(u"org.kde.KWin"_s, u"/KWin"_s, u"org.kde.KWin"_s, u"activeOutputName"_s);
+    const QDBusReply<QString> name = QDBusConnection::sessionBus().call(call, QDBus::Block, answerMs);
+    for (QScreen *screen : screens) {
+        if (name.isValid() && screen->name() == name.value()) {
+            return screen->geometry().topLeft();
+        }
+    }
+    return QGuiApplication::primaryScreen()->geometry().topLeft();
+}
+
 int main(int argc, char **argv)
 {
     KIconTheme::initTheme();
@@ -153,10 +175,14 @@ int main(int argc, char **argv)
     auto *drawings = qobject_cast<QQuickWindow *>(engine.rootObjects().at(3));
     placeDrawings(drawings);
     app.setCanDraw(isComposited());
+    app.setScreenPicker(screenInUse);
     QObject::connect(&app, &App::drawingOn, drawings, [drawings](const QVariantList &area) {
         QScreen *screen = screenAt(area);
         drawings->setScreen(screen);
-        drawings->setGeometry(screen->geometry());
+        const QRect seen(area.value(0).toInt(), area.value(1).toInt(), area.value(2).toInt(), area.value(3).toInt());
+        // On X11 a picture can be of all monitors together.
+        const bool all = KWindowSystem::isPlatformX11() && seen.width() > screen->geometry().width();
+        drawings->setGeometry(all ? seen : screen->geometry());
     });
 
     QAction open(i18n("Open Freefall"));

@@ -12,7 +12,11 @@
 #include <KSharedConfig>
 #include <QElapsedTimer>
 #include <QObject>
+#include <QPoint>
 #include <QStringList>
+
+#include <functional>
+#include <optional>
 
 /// What the window, the tray icon and the shortcuts talk to: the settings,
 /// and one request at a time (engine, consent, steps, answer).
@@ -109,6 +113,11 @@ public:
     /// Off where a window can't be see-through: the drawings' own would hide
     /// the whole screen.
     void setCanDraw(bool can);
+    /// Several monitors: which one a request is about, by its corner.
+    void setScreenPicker(std::function<std::optional<QPoint>()> picker);
+    /// The next request asks again which monitors to share.
+    Q_INVOKABLE void pickScreensAgain();
+    Q_INVOKABLE bool severalScreens() const;
     /// The model's words for a label with Markdown.
     Q_INVOKABLE QString markdown(const QString &text) const;
     bool busy() const;
@@ -213,6 +222,9 @@ private:
     AnswerKind m_answerKind = AnswerKind::Plain;
     Drawings m_drawings;
     bool m_canDraw = true;
+    std::function<std::optional<QPoint>()> m_screenPicker;
+    std::optional<QPoint> m_screen; ///< the monitor asked for in this run
+    bool m_pickScreens = false;
     QElapsedTimer m_clock; ///< since the user let go of the key or pressed Ask
     qint64 m_heardMs = 0;
     qint64 m_firstStepMs = 0;

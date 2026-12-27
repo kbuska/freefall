@@ -46,6 +46,12 @@ QStringList ClientRun::arguments(const Options &options)
     } else if (options.draw) {
         args << QStringLiteral("--draw"); // on the real screen only
     }
+    if (!options.fakeScreen && options.screen) {
+        args << QStringLiteral("--screen") << QStringLiteral("%1,%2").arg(options.screen->x()).arg(options.screen->y());
+        if (options.pickScreens) {
+            args << QStringLiteral("--pick-screens");
+        }
+    }
     if (options.maxWidth > 0) {
         args << QStringLiteral("--max-width") << QString::number(options.maxWidth);
     }
@@ -192,6 +198,11 @@ void ClientRun::handle(const QJsonObject &event)
     } else if (kind == QLatin1String("draw")) {
         AppLog::write("request", QStringLiteral("drawing"));
         Q_EMIT drawn(event.toVariantMap());
+    } else if (kind == QLatin1String("screen")) {
+        const QJsonArray origin = event.value(QLatin1String("origin")).toArray();
+        const QPoint corner = QPointF(origin.at(0).toDouble(), origin.at(1).toDouble()).toPoint();
+        AppLog::write("request", QStringLiteral("looks at the monitor at %1,%2").arg(corner.x()).arg(corner.y()));
+        Q_EMIT looksAt(corner);
     } else if (kind == QLatin1String("summary")) {
         Q_EMIT summarized(text("text"));
     } else if (kind == QLatin1String("ended")) {

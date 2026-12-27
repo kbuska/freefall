@@ -94,6 +94,11 @@ this computer has no engine for newer versions. If Fedora's own Python is
 newer, `make kde-install` lets uv download the right one, and it makes an older
 `.venv` again when its version does not fit.
 
+With several monitors, Freefall looks at the one your mouse is on when you ask,
+and draws there. Without **Click and type for me**, Plasma asks once which
+monitors to share: tick all of them. **Choose monitors again** in the settings
+brings that question back.
+
 When something goes wrong, `~/.local/state/freefall/freefall-kde.log` says what
 the engine printed and how each request went. It stays on your computer, and
 has no keys, pictures or recordings.

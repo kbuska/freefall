@@ -130,6 +130,13 @@ private Q_SLOTS:
         const QStringList acts = ClientRun::arguments({.program = {}, .brainUrl = u"ws://x"_s, .token = {}, .act = true});
         QCOMPARE(acts.at(acts.indexOf(u"--mode"_s) + 1), u"drive"_s);
         QVERIFY(!args.contains(u"--yes"_s) && !args.contains(u"secret"_s));
+        QVERIFY(!args.contains(u"--screen"_s));
+        ClientRun::Options second;
+        second.screen = QPoint(-1920, 290);
+        second.pickScreens = true;
+        const auto there = ClientRun::arguments(second);
+        QCOMPARE(there.at(there.indexOf(u"--screen"_s) + 1), u"-1920,290"_s);
+        QVERIFY(there.contains(u"--pick-screens"_s));
     }
 
     void aRunPassesItsEventsOnAndEndsOnce()

@@ -157,6 +157,13 @@ App::App(const QString &brain, const QString &client, KSharedConfig::Ptr config,
         }
         m_drawings.apply(drawing, m_runActs ? drawingMs : -1);
     });
+    connect(&m_run, &ClientRun::looksAt, this, [this](const QPoint &corner) {
+        if (m_screen && corner != *m_screen) {
+            m_messages.add(Messages::Note,
+                           i18n("Freefall can't see the monitor your mouse is on, so it looked at another one. "
+                                "To share more monitors, press “Choose monitors again” in the settings."));
+        }
+    });
     connect(&m_run, &ClientRun::summarized, this, [this](const QString &text) {
         m_summary = text;
     });
@@ -353,6 +360,21 @@ bool App::answerFailed() const
 bool App::answerIsMarkdown() const
 {
     return m_answerKind == AnswerKind::Markdown;
+}
+
+void App::setScreenPicker(std::function<std::optional<QPoint>()> picker)
+{
+    m_screenPicker = std::move(picker);
+}
+
+void App::pickScreensAgain()
+{
+    m_pickScreens = true;
+}
+
+bool App::severalScreens() const
+{
+    return m_screenPicker && m_screenPicker().has_value();
 }
 
 void App::setCanDraw(bool can)
@@ -773,6 +795,10 @@ void App::startRun()
     options.token = m_engine.token();
     options.draw = m_canDraw;
     options.fakeScreen = m_provider == Demo;
+    options.screen = m_screen = m_screenPicker && looks() ? m_screenPicker() : std::nullopt;
+    if (options.screen) {
+        options.pickScreens = std::exchange(m_pickScreens, false);
+    }
     options.act = m_runActs = acting();
     options.maxWidth = m_provider == Local ? localMaxWidth : 0;
     if (talking) {

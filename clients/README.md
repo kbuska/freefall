@@ -225,6 +225,7 @@ The client writes:
 | `hello` | `version` (1), `client`, `mode` |
 | `session` | `brain`, `provider`, `verified`, `recipients` (who gets the screen; empty: it stays on this computer) |
 | `state` | `state`: `waiting_for_consent`, `opening_screen`, `ready` (after `prepare`), `looking`, `transcribing` (after `audio`), `thinking` |
+| `screen` | only with `--screen X,Y`: `origin`, the corner of the monitor it looks at. It is another one when the user does not share the one at X,Y |
 | `heard` | `text`: what the brain made of the recording |
 | `step` | `id`, `line` (the command, typed text included: show it, never log it), `ok`, `error` |
 | `confirm` | `id`, `summary` (the command and why it asks), `seconds` until no answer is a no, `typing` (plain text for a field nothing could read, maybe a password field) |
@@ -233,6 +234,11 @@ The client writes:
 | `error` | `code`, `message` from the brain |
 | `summary` | `text`: what the model says it did, before `ended` with `done`; not every model says it |
 | `ended` | always last: `outcome` (`done`, `stopped`, `declined`, `timed_out`, `failed`), `message` |
+
+With several monitors, `--screen X,Y` names the one to look at by its top left
+corner in the desktop. On Wayland the user then picks which monitors to share,
+once, and each run streams one of them. `--pick-screens` asks again. Without
+`--screen`, KDE can stream all monitors as one picture.
 
 `--mode drive` clicks and types for real, and only `app` takes it: a terminal
 run cannot show a confirmation. Pass it only while the user has turned that on

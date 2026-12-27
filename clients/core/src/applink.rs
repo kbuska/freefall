@@ -345,6 +345,12 @@ fn run(
     {
         return Ok(end);
     }
+    if a.screens.at.is_some()
+        && let Some(origin) = c.display_origin()
+    {
+        // The user may not share the one the app asked for.
+        emit(out, json!({"event": "screen", "origin": origin}));
+    }
     c.set_user_monitor(user_monitor(inbox.clone(), opened.user_events));
     if let Some(opener) = opened.opener {
         c.set_opener(opener);

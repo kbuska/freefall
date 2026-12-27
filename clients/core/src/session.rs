@@ -303,6 +303,11 @@ impl<T: Transport> Client<T> {
         self.cfg.scope.binding()
     }
 
+    /// Where the captured display is in the desktop, in points.
+    pub fn display_origin(&self) -> Option<[f64; 2]> {
+        self.b.capture.displays().first().map(|d| d.origin)
+    }
+
     /// Send `session.create` and wait for `session.created`.
     pub fn start(&mut self, timeout: Duration) -> Result<SessionCreated, String> {
         let mut modes = vec![Mode::DryRun];
