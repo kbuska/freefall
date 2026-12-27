@@ -1,5 +1,6 @@
 #include "clientrun.h"
 
+#include "applog.h"
 #include "engine.h"
 
 #include <KLocalizedString>
@@ -83,6 +84,7 @@ void ClientRun::launch(const Options &options)
         const QString why = QString::fromUtf8(m_process->readAllStandardError()).trimmed();
         finish(QStringLiteral("failed"), why.isEmpty() ? i18n("Freefall's Linux client stopped unexpectedly.") : why);
     });
+    AppLog::write("request", options.act ? QStringLiteral("start, clicking and typing allowed") : QStringLiteral("start, plan only"));
     m_process->start(options.program, arguments(options));
 }
 
@@ -166,10 +168,15 @@ void ClientRun::handle(const QJsonObject &event)
         }
         Q_EMIT session(recipients, text("provider"));
     } else if (kind == QLatin1String("state")) {
+        AppLog::write("request", QStringLiteral("state ") + text("state"));
         Q_EMIT stateChanged(text("state"));
     } else if (kind == QLatin1String("heard")) {
+        AppLog::write("request", QStringLiteral("heard %1 characters").arg(text("text").size()));
         Q_EMIT heard(text("text"));
     } else if (kind == QLatin1String("step")) {
+        // The verb only: the rest can be what the user wrote.
+        const bool ok = event.value(QLatin1String("ok")).toBool();
+        AppLog::write("request", QStringLiteral("step %1: %2").arg(text("line").section(u' ', 0, 0), ok ? QStringLiteral("ok") : text("error")));
         Q_EMIT step(text("line"), event.value(QLatin1String("ok")).toBool(), text("error"));
     } else if (kind == QLatin1String("confirm")) {
         Q_EMIT confirmNeeded(text("id"), text("summary"), event.value(QLatin1String("typing")).toBool());
@@ -178,6 +185,7 @@ void ClientRun::handle(const QJsonObject &event)
     } else if (kind == QLatin1String("note")) {
         Q_EMIT note(text("text"));
     } else if (kind == QLatin1String("error")) {
+        AppLog::write("request", QStringLiteral("error: ") + text("message"));
         Q_EMIT errorReported(text("message"));
     } else if (kind == QLatin1String("draw")) {
         Q_EMIT drawn(event.toVariantMap());
@@ -203,5 +211,6 @@ void ClientRun::finish(const QString &outcome, const QString &message)
         old->closeWriteChannel();
         QTimer::singleShot(stopGraceMs, old, &QProcess::kill);
     }
+    AppLog::write("request", QStringLiteral("ended: %1 %2").arg(outcome, message).trimmed());
     Q_EMIT ended(outcome, message);
 }

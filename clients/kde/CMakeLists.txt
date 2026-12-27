@@ -31,6 +31,7 @@ add_definitions(-DTRANSLATION_DOMAIN="freefall-kde")
 
 # Everything but the window: tested without a desktop.
 add_library(freefallkde STATIC
+    src/applog.cpp
     src/clientrun.cpp
     src/drawing.cpp
     src/drawings.cpp

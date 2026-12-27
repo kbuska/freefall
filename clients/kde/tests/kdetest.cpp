@@ -1,3 +1,4 @@
+#include "applog.h"
 #include "clientrun.h"
 #include "drawing.h"
 #include "drawings.h"
@@ -37,6 +38,38 @@ class KdeTest : public QObject
     Q_OBJECT
 
 private Q_SLOTS:
+    void initTestCase()
+    {
+        QVERIFY(m_state.isValid());
+        qputenv("XDG_STATE_HOME", m_state.path().toUtf8());
+    }
+
+    void theLogSaysWhatFailedAndNotWhatWasSaid()
+    {
+        QTemporaryDir dir;
+        Engine broken(script(dir, "echo 'Traceback: no model'\nexit 3\n"));
+        QSignalSpy why(&broken, &Engine::failed);
+        broken.ensure({u"openrouter:a/b"_s, u"OPENROUTER_API_KEY"_s, u"made-up"_s});
+        QTRY_COMPARE(why.count(), 1);
+        ClientRun run;
+        QSignalSpy ended(&run, &ClientRun::ended);
+        ClientRun::Options options;
+        options.program = script(dir,
+                                 "echo '{\"event\":\"heard\",\"text\":\"my secret\"}'\n"
+                                 "echo '{\"event\":\"step\",\"line\":\"type \\\"my secret\\\"\",\"ok\":true}'\n"
+                                 "echo '{\"event\":\"ended\",\"outcome\":\"failed\",\"message\":\"no answer\"}'\n");
+        run.start(options, u"my secret"_s);
+        QTRY_COMPARE(ended.count(), 1);
+        QFile file(AppLog::path());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray log = file.readAll();
+        for (const char *line : {"engine: Traceback: no model", "engine: ended by itself, code 3", "request: heard 9 characters", "request: step type: ok", "request: ended: failed no answer"}) {
+            QVERIFY2(log.contains(line), log.constData());
+        }
+        QVERIFY(!log.contains("secret") && !log.contains("made-up"));
+        QCOMPARE(file.permissions() & (QFile::ReadGroup | QFile::ReadOther), QFile::Permissions());
+    }
+
     void stepsReadAsWords()
     {
         QCOMPARE(describeStep(u"click 640 400"_s), u"Click at 640, 400"_s);
@@ -345,6 +378,9 @@ private Q_SLOTS:
         messages.clear();
         QCOMPARE(messages.rowCount(), 0);
     }
+
+private:
+    QTemporaryDir m_state; ///< the log goes here, not in the real home folder
 };
 
 QTEST_MAIN(KdeTest)

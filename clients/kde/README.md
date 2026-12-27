@@ -94,6 +94,10 @@ this computer has no engine for newer versions. If Fedora's own Python is
 newer, `make kde-install` lets uv download the right one, and it makes an older
 `.venv` again when its version does not fit.
 
+When something goes wrong, `~/.local/state/freefall/freefall-kde.log` says what
+the engine printed and how each request went. It stays on your computer, and
+has no keys, pictures or recordings.
+
 To remove it: `xargs rm < clients/kde/build/install_manifest.txt`.
 
 ## First run
