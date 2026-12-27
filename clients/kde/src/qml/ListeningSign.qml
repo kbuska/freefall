@@ -40,7 +40,7 @@ Window {
             Kirigami.Icon {
                 Layout.preferredWidth: Kirigami.Units.iconSizes.medium
                 Layout.preferredHeight: Kirigami.Units.iconSizes.medium
-                source: "audio-input-microphone-symbolic"
+                source: sign.app.listening ? "audio-input-microphone-symbolic" : "system-run-symbolic"
                 isMask: true
                 color: sign.app.hearing ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
             }
@@ -50,6 +50,13 @@ Window {
                 Controls.Label {
                     text: sign.app.signText
                     font.bold: true
+                }
+                // Before the user has said anything, so a plan is no surprise.
+                Controls.Label {
+                    visible: sign.app.listening
+                    text: sign.app.modeText
+                    font: Kirigami.Theme.smallFont
+                    color: Kirigami.Theme.disabledTextColor
                 }
                 // The end of what was said so far: the newest words matter.
                 Controls.Label {

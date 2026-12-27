@@ -10,6 +10,11 @@
 
 #include <algorithm>
 
+namespace
+{
+constexpr double modelShare = 0.85; // of the graphics card's memory
+}
+
 ModelList::ModelList(const QString &program, QObject *parent)
     : QAbstractListModel(parent)
     , m_program(program)
@@ -95,7 +100,7 @@ void ModelList::loadLocal()
 {
     load({QStringLiteral("local-models"), QStringLiteral("--json")},
          &ModelList::localModels,
-         i18n("No local model that can read a screenshot was found. Start Ollama and pull one, for example: ollama pull qwen3-vl:4b"));
+         i18n("No local model that can read a screenshot was found. Choose Download above to set up Holo, or start Ollama, LM Studio or vLLM with a model of your own."));
 }
 
 void ModelList::load(const QStringList &arguments, Parse parse, const QString &empty)
@@ -180,7 +185,10 @@ QList<ModelList::Model> ModelList::openRouterModels(const QByteArray &json)
 QList<ModelList::Model> ModelList::localModels(const QByteArray &json)
 {
     QList<Model> out;
-    const QJsonArray servers = QJsonDocument::fromJson(json).object().value(QLatin1String("servers")).toArray();
+    const QJsonObject all = QJsonDocument::fromJson(json).object();
+    const QJsonArray servers = all.value(QLatin1String("servers")).toArray();
+    const double card = all.value(QLatin1String("graphics_memory")).toDouble();
+    QList<Model> tooBig;
     const QHash<QString, QString> names{{QStringLiteral("ollama"), QStringLiteral("Ollama")},
                                         {QStringLiteral("lmstudio"), QStringLiteral("LM Studio")},
                                         {QStringLiteral("vllm"), QStringLiteral("vLLM")}};
@@ -203,8 +211,13 @@ QList<ModelList::Model> ModelList::localModels(const QByteArray &json)
             if (!vision.isBool()) {
                 detail << i18n("may not read screenshots");
             }
-            out.append({spec, model.value(QLatin1String("id")).toString(), detail.join(QStringLiteral(" · "))});
+            // The screenshot and the text it works on need room too.
+            const bool fits = card <= 0 || size <= card * modelShare;
+            if (!fits) {
+                detail << i18nc("%1 is a size such as 8 GB", "too big for your graphics card (%1), so very slow", QLocale().formattedDataSize(qint64(card), 0, QLocale::DataSizeTraditionalFormat));
+            }
+            (fits ? out : tooBig).append({spec, model.value(QLatin1String("id")).toString(), detail.join(QStringLiteral(" · "))});
         }
     }
-    return out;
+    return out + tooBig;
 }

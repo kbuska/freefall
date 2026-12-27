@@ -59,7 +59,7 @@ names this flag.
 | Full screen (default) | root window, RandR monitors | ScreenCast portal, monitor source, PipeWire (`pipewire` feature) |
 | Private mode (fail closed) | the target's own window pixmaps (Composite) on a black frame; windows by `_NET_WM_PID` plus /proc start time; a window shows only after Damage reports the app redrew all of it since its pixmap was made (first redirect, map, resize) | ScreenCast portal, window source (the compositor streams that one window) |
 | Password manager windows (desktop apps) | the visible part blacked out of every frame, full screen and Private mode, by /proc name, executable or WM_CLASS, and the KDE wallet daemon's "KDE Wallet" and Seahorse's "Passwords and Keys" by exact WM_NAME (`privacy::is_password_manager`); a managed, non-32-bit window above covers it (`privacy::visible_vaults`); the list is read before and after each grab; `--show-password-managers` turns it off | not hidden: the portal hands over finished frames and lists no windows |
-| Accessibility (Private mode only) | AT-SPI over zbus, only connections whose pid (and start time) is the target, checked again for every bus name met while walking; password text never read (listed by role and frame only); full-screen runs never touch AT-SPI | same |
+| Accessibility (Private mode only) | AT-SPI over zbus, only connections whose pid (and start time) is the target, checked again for every bus name met while walking; password text never read (listed by role and frame only); full-screen runs never touch AT-SPI, except `--mode drive`: before typing it reads the role and state of the focused element in the active window, never a name or text | same |
 | Background mode | AT-SPI Action (a press-like action only, never "action 0"), EditableText, Component.GrabFocus; pointer and keyboard untouched; coordinate input refused | same |
 | Drive mode | XTest (refused while the user holds a modifier) | RemoteDesktop portal |
 | Esc twice | XInput2 raw events; XTest input is tagged as the agent's | GlobalShortcuts portal stop shortcut (default Super+Esc), stops everything at once; counts only when the compositor reports the keys it bound |
@@ -247,8 +247,10 @@ once, and each run streams one of them. `--pick-screens` asks again. Without
 run cannot show a confirmation. Pass it only while the user has turned that on
 in your app, and give them a stop that works while your window is hidden. In
 drive mode `open` starts an app from the desktop's menu entries, a folder or a
-link. A full screen session reads no app's fields, so typing and Return ask
-first. On Wayland nothing reports the user's own input, so moving the mouse
+link. A full screen session reads no app's text. Before it types it reads only
+the role and state of the focused element: an ordinary text field needs no
+question, and a password field, an unclear answer or none asks first. Return
+always asks. On Wayland nothing reports the user's own input, so moving the mouse
 does not interrupt Freefall there as it does on X11.
 
 The screen is opened only after the yes, so on Wayland the desktop's

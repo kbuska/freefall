@@ -33,6 +33,8 @@ public:
 
     QString url() const;
     QString token() const;
+    /// A local model is on its way into memory.
+    bool loadsModel() const;
 
     /// This process's environment without any model key or owner token: what
     /// a child gets before the one key it needs is added.
@@ -43,8 +45,13 @@ public:
 Q_SIGNALS:
     void ready();
     void failed(const QString &why);
+    /// A local model is being loaded into memory. When it is there: how much
+    /// of it is on the graphics card, 0 to 1 (1 also when nobody knows).
+    void modelLoading();
+    void modelLoaded(double onCard);
 
 private:
+    void modelState(const QByteArray &json);
     void start();
     void check();
     void fail(const QString &why);
@@ -59,4 +66,5 @@ private:
     QString m_lastError;
     bool m_listening = false; ///< it said so; the port opens a moment later
     bool m_ready = false;
+    bool m_loadsModel = false;
 };

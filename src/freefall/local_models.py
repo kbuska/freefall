@@ -17,7 +17,9 @@ address only.
 from __future__ import annotations
 
 import asyncio
+import subprocess
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -152,6 +154,29 @@ async def find(cfg: Config, transport: httpx.AsyncBaseTransport | None = None) -
     return list(await asyncio.gather(*(_server(v, cfg, transport) for v in LOCAL_VENDORS)))
 
 
-def to_json(servers: list[LocalServer]) -> dict[str, Any]:
+def graphics_memory(sys_root: Path = Path("/sys/class/drm")) -> int | None:
+    """Bytes of the graphics card with the most memory of its own, or None: no
+    such card, or nothing here can tell. Linux; NVIDIA's and AMD's drivers."""
+    found = []
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        ).stdout
+        found += [int(line) * 1024 * 1024 for line in out.split() if line.isdigit()]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    for file in sys_root.glob("card*/device/mem_info_vram_total"):
+        try:
+            found.append(int(file.read_text()))
+        except (OSError, ValueError):
+            pass
+    # Graphics built into a processor borrow a little of the normal memory.
+    return max((n for n in found if n >= 2 * 1024**3), default=None)
+
+
+def to_json(servers: list[LocalServer], graphics: int | None = None) -> dict[str, Any]:
     """Shape an app reads (`freefall local-models --json`)."""
-    return {"servers": [asdict(s) for s in servers]}
+    return {"servers": [asdict(s) for s in servers], "graphics_memory": graphics}

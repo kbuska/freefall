@@ -9,7 +9,8 @@ from urllib.parse import urlsplit
 from ..commands import model_space
 from ..config import _is_loopback
 from ..redact import redact_provider_text
-from ._http import sse_json
+from . import ollama_load
+from ._http import connect, sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 OLLAMA_PORT = 11434
@@ -83,6 +84,14 @@ class OpenAICompatibleProvider:
             p["reasoning_effort"] = self.reasoning_effort
         return p
 
+    async def warm(self) -> None:
+        """What the first request would wait for: a local model that is not in
+        memory yet, or the connection to a hosted one."""
+        if is_ollama(self.vendor, self.base_url):
+            await ollama_load.load(self.base_url, self.model, self._key)
+        elif self.base_url and not _is_loopback(urlsplit(self.base_url).hostname):
+            await connect(self.base_url)
+
     async def stream(
         self,
         messages: list[Message],
@@ -135,7 +144,9 @@ def create(model: str, config, vendor: str = "openai-compatible") -> OpenAICompa
     key_vendor = vendor if vendor in config.key_envs else "openai-compatible"
     base_url = config.base_url(vendor)
     think_off = is_ollama(vendor, base_url) and not config.ollama_think(model)
-    return OpenAICompatibleProvider(
+    from .locate import LocatingProvider, finds_by_name
+
+    return (LocatingProvider if finds_by_name(model) else OpenAICompatibleProvider)(
         model,
         config.api_key(key_vendor),
         base_url,

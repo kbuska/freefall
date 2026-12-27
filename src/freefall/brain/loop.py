@@ -2661,7 +2661,8 @@ class Brain:
     def _after_repeat(self, changes0: int | None, result: RunResult) -> bool:
         """After a turn: update the repeat streak, warn on the first repeat.
         True when the turn only tried to repeat itself again (every action
-        was skipped): the run is stuck. A repeat counts only when the screen
+        was skipped): the run is stuck, or done when it showed the user
+        something twice. A repeat counts only when the screen
         did not change during the turn: the same click on a wizard's Next, or
         the same scroll down a page, that keeps changing the screen is making
         progress, not stuck. Typing the same text again is never progress,
@@ -2714,6 +2715,15 @@ class Brain:
                 )
             self._log("repeat_stuck", typed=self._turn_typed, turn=self._turn_no)
             return True
+        if drawn_only and self._repeat_streak and not done and not self._ran_action:
+            task = getattr(self, "task", "") or ""
+            if show_task(task) or QUESTION_TASK.search(task):
+                # A small model shows the place and never writes done: it
+                # draws the same again until the guard calls it stuck (live:
+                # Holo 3.1 4B). The drawing is the reply.
+                result.status, result.summary = "done", " ".join(self.said[-2:]) or "shown"
+                self._log("drawn_again", turn=self._turn_no)
+                return True
         if self._repeat_streak == 1:
             self.feedback.append(
                 "You wrote exactly the same actions as last turn: " + "; ".join(acts) + ". They did not finish "
