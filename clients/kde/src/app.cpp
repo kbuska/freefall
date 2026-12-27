@@ -1214,6 +1214,10 @@ void App::runEnded(const QString &outcome, const QString &message)
     } else if (outcome == QLatin1String("declined")) {
         text = i18n("Nothing was sent.");
     } else {
+        if (m_planned && !m_runActs && looks()) {
+            // A model that plans one step at a time never sees it done.
+            m_plannedRequest = m_answerTo;
+        }
         if (m_state != State::Stopping && outcome != QLatin1String("timed_out")) {
             m_warmUp.start(); // the engine may be gone
         }
