@@ -31,6 +31,7 @@ add_definitions(-DTRANSLATION_DOMAIN="freefall-kde")
 
 # Everything but the window: tested without a desktop.
 add_library(freefallkde STATIC
+    src/applog.cpp
     src/clientrun.cpp
     src/drawing.cpp
     src/drawings.cpp
@@ -38,13 +39,14 @@ add_library(freefallkde STATIC
     src/messages.cpp
     src/modellist.cpp
     src/recorder.cpp
+    src/speechgate.cpp
     src/speechmodel.cpp
     src/steps.cpp
 )
 target_include_directories(freefallkde PUBLIC src)
 target_link_libraries(freefallkde PUBLIC Qt6::Core Qt6::Gui Qt6::Multimedia Qt6::Network KF6::I18n)
 
-add_executable(freefall-kde src/main.cpp src/app.cpp src/drawingitem.cpp src/keystore.cpp)
+add_executable(freefall-kde src/main.cpp src/app.cpp src/drawingitem.cpp src/keystore.cpp src/stayopen.cpp)
 ecm_add_qml_module(freefall-kde URI ai.freefall.kde GENERATE_PLUGIN_SOURCE)
 ecm_target_qml_sources(freefall-kde SOURCES
     src/qml/AnswerOverlay.qml

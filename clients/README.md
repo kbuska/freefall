@@ -213,6 +213,7 @@ The app writes:
 |---|---|
 | `{"type":"request","text":"..."}` | first line: what the user asked (not an argument, because other users can read a command line) |
 | `{"type":"request","audio":"..."}` | instead of text: a push to talk recording, base64 of 16-bit mono samples at 24 kHz, at most 120 s. The brain needs a speech-to-text (`freefall serve --stt`) |
+| `"earlier":"..."` in a request | optional: earlier requests and how they went, at most 2000 characters, so a follow-up ("close it") makes sense. It goes to the model as untrusted context |
 | `{"type":"prepare"}` | optional first line, when the user starts to talk: ask for consent and open the screen now, and wait for the request. Nothing of the screen is sent before it |
 | `{"type":"consent","accept":true}` | the answer to `waiting_for_consent` |
 | `{"type":"confirm","id":"...","approve":true,"allow_typing":false}` | the answer to a `confirm` event; `allow_typing` types plain text without asking for the rest of this request |
@@ -225,6 +226,7 @@ The client writes:
 | `hello` | `version` (1), `client`, `mode` |
 | `session` | `brain`, `provider`, `verified`, `recipients` (who gets the screen; empty: it stays on this computer) |
 | `state` | `state`: `waiting_for_consent`, `opening_screen`, `ready` (after `prepare`), `looking`, `transcribing` (after `audio`), `thinking` |
+| `screen` | only with `--screen X,Y`: `origin`, the corner of the monitor it looks at. It is another one when the user does not share the one at X,Y |
 | `heard` | `text`: what the brain made of the recording |
 | `step` | `id`, `line` (the command, typed text included: show it, never log it), `ok`, `error` |
 | `confirm` | `id`, `summary` (the command and why it asks), `seconds` until no answer is a no, `typing` (plain text for a field nothing could read, maybe a password field) |
@@ -233,6 +235,11 @@ The client writes:
 | `error` | `code`, `message` from the brain |
 | `summary` | `text`: what the model says it did, before `ended` with `done`; not every model says it |
 | `ended` | always last: `outcome` (`done`, `stopped`, `declined`, `timed_out`, `failed`), `message` |
+
+With several monitors, `--screen X,Y` names the one to look at by its top left
+corner in the desktop. On Wayland the user then picks which monitors to share,
+once, and each run streams one of them. `--pick-screens` asks again. Without
+`--screen`, KDE can stream all monitors as one picture.
 
 `--mode drive` clicks and types for real, and only `app` takes it: a terminal
 run cannot show a confirmation. Pass it only while the user has turned that on

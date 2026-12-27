@@ -1,5 +1,6 @@
 #include "speechmodel.h"
 
+#include "applog.h"
 #include "engine.h"
 
 #include <KLocalizedString>
@@ -101,6 +102,7 @@ void SpeechModel::run(const QString &action)
         if (!ok && m_problem.isEmpty()) {
             m_problem = i18n("The model could not be set up. Run “make kde-install” in the Freefall folder.");
         }
+        AppLog::write("model setup", QStringLiteral("%1 %2: %3").arg(m_action, m_spec, !m_problem.isEmpty() ? m_problem : m_ready ? QStringLiteral("ready") : QStringLiteral("not downloaded")));
         const bool installed = ok && m_ready && m_action == installAction;
         end();
         Q_EMIT changed();

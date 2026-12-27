@@ -1,5 +1,7 @@
 #include "app.h"
+#include "applog.h"
 #include "drawingitem.h"
+#include "stayopen.h"
 
 #include <KAboutData>
 #include <KDBusService>
@@ -16,6 +18,9 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusReply>
 #include <QMenu>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -106,6 +111,25 @@ QScreen *screenAt(const QVariantList &area)
     return QGuiApplication::primaryScreen();
 }
 
+/// Where the monitor with the mouse is, or nothing with only one monitor. KWin
+/// knows; a Wayland window sees the mouse only over itself.
+std::optional<QPoint> screenInUse()
+{
+    const QList<QScreen *> screens = QGuiApplication::screens();
+    if (screens.size() < 2 || !KWindowSystem::isPlatformWayland()) {
+        return std::nullopt;
+    }
+    constexpr int answerMs = 300; // it normally takes less than one
+    const auto call = QDBusMessage::createMethodCall(u"org.kde.KWin"_s, u"/KWin"_s, u"org.kde.KWin"_s, u"activeOutputName"_s);
+    const QDBusReply<QString> name = QDBusConnection::sessionBus().call(call, QDBus::Block, answerMs);
+    for (QScreen *screen : screens) {
+        if (name.isValid() && screen->name() == name.value()) {
+            return screen->geometry().topLeft();
+        }
+    }
+    return QGuiApplication::primaryScreen()->geometry().topLeft();
+}
+
 int main(int argc, char **argv)
 {
     KIconTheme::initTheme();
@@ -152,10 +176,14 @@ int main(int argc, char **argv)
     auto *drawings = qobject_cast<QQuickWindow *>(engine.rootObjects().at(3));
     placeDrawings(drawings);
     app.setCanDraw(isComposited());
+    app.setScreenPicker(screenInUse);
     QObject::connect(&app, &App::drawingOn, drawings, [drawings](const QVariantList &area) {
         QScreen *screen = screenAt(area);
         drawings->setScreen(screen);
-        drawings->setGeometry(screen->geometry());
+        const QRect seen(area.value(0).toInt(), area.value(1).toInt(), area.value(2).toInt(), area.value(3).toInt());
+        // On X11 a picture can be of all monitors together.
+        const bool all = KWindowSystem::isPlatformX11() && seen.width() > screen->geometry().width();
+        drawings->setGeometry(all ? seen : screen->geometry());
     });
 
     QAction open(i18n("Open Freefall"));
@@ -202,12 +230,12 @@ int main(int argc, char **argv)
     tray.setCategory(KStatusNotifierItem::ApplicationStatus);
     tray.setStatus(KStatusNotifierItem::Active);
     tray.setStandardActionsEnabled(false);
-    QMenu menu;
-    menu.addAction(&open);
-    menu.addAction(&stop);
-    menu.addSeparator();
-    menu.addAction(QIcon::fromTheme(u"application-exit"_s), i18n("Quit"), &qt, &QApplication::quit);
-    tray.setContextMenu(&menu);
+    auto *menu = new QMenu; // the tray deletes it
+    menu->addAction(&open);
+    menu->addAction(&stop);
+    menu->addSeparator();
+    menu->addAction(QIcon::fromTheme(u"application-exit"_s), i18n("Quit"), &qt, &QApplication::quit);
+    tray.setContextMenu(menu);
     QObject::connect(&tray, &KStatusNotifierItem::activateRequested, window, [window] {
         if (window->isVisible() && window->isActive()) {
             window->hide();
@@ -222,14 +250,25 @@ int main(int argc, char **argv)
     QObject::connect(&app, &App::stateChanged, &tray, update);
     update();
 
-    QObject::connect(&app, &App::showRequested, window, [window] {
+    auto *stayOpen = new StayOpen(window);
+    QObject::connect(stayOpen, &StayOpen::failed, &app, &App::couldNotStayOpen);
+    QObject::connect(&app, &App::showRequested, window, [window, stayOpen] {
+        stayOpen->back(true);
         show(window);
     });
-    QObject::connect(&app, &App::hideRequested, window, &QWindow::hide);
+    QObject::connect(&app, &App::hideRequested, window, [&app, window, stayOpen] {
+        app.stayOpen() ? stayOpen->aside(app.acting()) : window->hide();
+    });
+    QObject::connect(&app, &App::stateChanged, stayOpen, [&app, stayOpen] {
+        if (!app.busy()) {
+            stayOpen->back();
+        }
+    });
     QObject::connect(&service, &KDBusService::activateRequested, window, [window] {
         show(window);
     });
+    AppLog::write("app", QStringLiteral("start"));
     const int code = QApplication::exec();
-    tray.setContextMenu(nullptr);
+    AppLog::write("app", QStringLiteral("quit"));
     return code;
 }

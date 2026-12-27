@@ -64,7 +64,7 @@ use freefall_client_core::consent::{self, Gate};
 use freefall_client_core::fakes;
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
-use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
+use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks, Screens};
 use freefall_client_core::session::UserMonitor;
 
 use crate::monitor::{ChannelMonitor, StopMethods};
@@ -204,7 +204,7 @@ pub fn take_max_width(args: Vec<String>) -> Result<(Vec<String>, Option<u32>), S
 
 /// Run against the brain with the real Linux backends.
 pub fn run_real(a: &Args, mut output: impl FnMut(String)) -> Result<(), String> {
-    let real = real_backends(a.mode, a.private.as_deref(), true)?;
+    let real = real_backends(a.mode, a.private.as_deref(), true, a.screens)?;
     // Plainly, before anything acts: what stops this run, and what is missing.
     for line in real.stops.lines() {
         output(line);
@@ -307,7 +307,7 @@ fn open_for_app(a: &Args) -> Result<Opened, String> {
             opener: None,
         });
     }
-    let real = real_backends(a.mode, a.private.as_deref(), false)?;
+    let real = real_backends(a.mode, a.private.as_deref(), false, a.screens)?;
     let monitor = require_monitor(a.mode, real.monitor).map_err(|why| with_cause(why, real.monitor_error))?;
     Ok(Opened {
         backends: real.backends,
@@ -351,14 +351,14 @@ pub fn stop_command(rest: &[String], path: Option<std::path::PathBuf>, output: &
 ///
 /// `stop_shortcut`: ask the Wayland desktop to bind the stop shortcut. A
 /// desktop app that shows its own Stop button has its own (`app_command`).
-pub fn real_backends(mode: Mode, private: Option<&str>, stop_shortcut: bool) -> Result<Real, String> {
+pub fn real_backends(mode: Mode, private: Option<&str>, stop_shortcut: bool, screens: Screens) -> Result<Real, String> {
     #[cfg(target_os = "linux")]
     {
-        linux::build(mode, private, stop_shortcut)
+        linux::build(mode, private, stop_shortcut, screens)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (mode, private, stop_shortcut);
+        let _ = (mode, private, stop_shortcut, screens);
         Err("the real Linux backends run on Linux only; use --fake here".into())
     }
 }
@@ -395,7 +395,7 @@ mod linux {
             .collect()
     }
 
-    pub fn build(mode: Mode, private: Option<&str>, stop_shortcut: bool) -> Result<Real, String> {
+    pub fn build(mode: Mode, private: Option<&str>, stop_shortcut: bool, screens: Screens) -> Result<Real, String> {
         let server = display::detect(&|k| std::env::var(k).ok());
         let probe = ProcProbe;
         let (keys_monitor, tx) = ChannelMonitor::new();
@@ -459,7 +459,7 @@ mod linux {
                 };
                 // The window token is kept per --private name (`restore`).
                 let window_for = private.filter(|_| target.is_some());
-                let mut session = portal_dbus::Portal::connect()?.start(window_for, mode == Mode::Drive)?;
+                let mut session = portal_dbus::Portal::connect()?.start(window_for, mode == Mode::Drive, screens)?;
                 let frames = frame_source(
                     session.fd.take().ok_or("no PipeWire remote")?,
                     &session.stream,
@@ -638,7 +638,7 @@ mod tests {
         assert!(poll().is_empty());
         #[cfg(not(target_os = "linux"))]
         assert!(
-            real_backends(Mode::DryRun, None, true)
+            real_backends(Mode::DryRun, None, true, Screens::default())
                 .err()
                 .unwrap()
                 .contains("Linux only")

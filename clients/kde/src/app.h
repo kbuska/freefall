@@ -12,7 +12,12 @@
 #include <KSharedConfig>
 #include <QElapsedTimer>
 #include <QObject>
+#include <QPoint>
 #include <QStringList>
+#include <QTimer>
+
+#include <functional>
+#include <optional>
 
 /// What the window, the tray icon and the shortcuts talk to: the settings,
 /// and one request at a time (engine, consent, steps, answer).
@@ -31,6 +36,9 @@ class App : public QObject
     Q_PROPERTY(bool acting READ acting WRITE setActing NOTIFY actingChanged)
     /// The demo has no real screen, and without a stop shortcut nothing could
     /// stop Freefall while its window is out of the way.
+    /// The window stays open while Freefall works, where the desktop allows it.
+    Q_PROPERTY(bool stayOpen READ stayOpen WRITE setStayOpen NOTIFY stayOpenChanged)
+    Q_PROPERTY(bool canStayOpen READ canStayOpen CONSTANT)
     Q_PROPERTY(bool canAct READ canAct NOTIFY actingChanged)
     Q_PROPERTY(QString stopShortcut READ stopShortcut NOTIFY actingChanged)
     /// Who turns what the user says into text. Off until the user picks one.
@@ -48,6 +56,10 @@ class App : public QObject
     /// The microphone is open.
     Q_PROPERTY(bool listening READ listening NOTIFY listeningChanged)
     /// It delivers sound: what the user says now is recorded.
+    /// Hands-free: it listens for the next request after each one.
+    Q_PROPERTY(bool handsFree READ handsFree NOTIFY listeningChanged)
+    /// The microphone is open and nobody talks yet.
+    Q_PROPERTY(bool waiting READ waiting NOTIFY signChanged)
     Q_PROPERTY(bool hearing READ hearing NOTIFY signChanged)
     Q_PROPERTY(qreal level READ level NOTIFY levelChanged)
     /// What the sign above all windows says; empty: no sign.
@@ -88,6 +100,11 @@ public:
     bool acting() const;
     void setActing(bool acting);
     bool canAct() const;
+    bool stayOpen() const;
+    void setStayOpen(bool stay);
+    static bool canStayOpen();
+    /// The desktop could not keep it out of the picture, so it hid.
+    void couldNotStayOpen();
     QString stopShortcut() const;
     void setStopShortcut(const QString &keys);
     Voice voice() const;
@@ -104,6 +121,8 @@ public:
     QString talkShortcut() const;
     void setTalkShortcut(const QString &keys);
     bool listening() const;
+    bool handsFree() const;
+    bool waiting() const;
     bool hearing() const;
     qreal level() const;
     QString signText() const;
@@ -115,6 +134,11 @@ public:
     /// Off where a window can't be see-through: the drawings' own would hide
     /// the whole screen.
     void setCanDraw(bool can);
+    /// Several monitors: which one a request is about, by its corner.
+    void setScreenPicker(std::function<std::optional<QPoint>()> picker);
+    /// The next request asks again which monitors to share.
+    Q_INVOKABLE void pickScreensAgain();
+    Q_INVOKABLE bool severalScreens() const;
     /// The model's words for a label with Markdown.
     Q_INVOKABLE QString markdown(const QString &text) const;
     bool busy() const;
@@ -126,7 +150,8 @@ public:
     QStringList recipients() const;
 
     Q_INVOKABLE void send(const QString &request);
-    /// Push to talk: the microphone is open from one to the other.
+    /// Push to talk: the microphone is open from one to the other. A short
+    /// tap turns hands-free listening on, and the next one off.
     /// `fromWindow`: with the button in the window, which has to stay then.
     Q_INVOKABLE void startTalking(bool fromWindow = false);
     Q_INVOKABLE void stopTalking();
@@ -146,6 +171,7 @@ Q_SIGNALS:
     void choiceChanged();
     void keyChanged();
     void actingChanged();
+    void stayOpenChanged();
     void voiceChanged();
     void listeningChanged();
     void levelChanged();
@@ -172,6 +198,17 @@ private:
     /// Get the key and the engine for the request that begins or is spoken now.
     void getReady();
     void finishTalking();
+    /// Whether spoken requests can work; tells the user what is missing.
+    bool voiceReady();
+    void talkingStarted();
+    void setHandsFree(bool on);
+    /// Hands-free, and nothing else going on: open the microphone.
+    void waitForTalk();
+    void quietForLong();
+    void endRequest();
+    /// Keep how this request went, for "close it" or "the second one".
+    void rememberRequest(const QString &outcome);
+    void forgetRequests();
     bool looks() const;
     void closeMicrophone();
     void clientState(const QString &state);
@@ -204,6 +241,10 @@ private:
     QString m_voiceModel;
     QString m_language;
     QString m_talkShortcut;
+    bool m_handsFree = false;
+    QTimer m_quiet; ///< hands-free ends by itself when nobody talks
+    QElapsedTimer m_held; ///< since the talk key went down
+    qint64 m_heldMs = 0;
     int m_releases = 0; ///< tells a release of the talk key from one that did not last
     int m_requests = 0; ///< tells a request from the one before it
     QString m_request; ///< waiting for the key or the engine
@@ -220,6 +261,15 @@ private:
     AnswerKind m_answerKind = AnswerKind::Plain;
     Drawings m_drawings;
     bool m_canDraw = true;
+    std::function<std::optional<QPoint>()> m_screenPicker;
+    std::optional<QPoint> m_screen; ///< the monitor asked for in this run
+    bool m_pickScreens = false;
+    struct Earlier {
+        QString request;
+        QString result;
+        QElapsedTimer age;
+    };
+    QList<Earlier> m_earlier;
     QElapsedTimer m_clock; ///< since the user let go of the key or pressed Ask
     qint64 m_heardMs = 0;
     qint64 m_firstStepMs = 0;

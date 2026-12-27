@@ -1,10 +1,13 @@
 #include "app.h"
 
+#include "applog.h"
 #include "steps.h"
 
 #include <KConfigGroup>
 #include <KLocalizedString>
+#include <KWindowSystem>
 #include <QLocale>
+#include <QRegularExpression>
 #include <QTimer>
 
 #include <algorithm>
@@ -15,11 +18,19 @@ const QString openRouterKey = QStringLiteral("OPENROUTER_API_KEY");
 const QString hostedSpeech = QStringLiteral("openrouter:openai/whisper-large-v3-turbo");
 const QString defaultSpeechModel = QStringLiteral("whisper:small");
 constexpr int tailMs = 250; // the last word is still on its way when the key goes up
-constexpr int shortestTalkMs = tailMs + 300; // less is a tap, not words
+constexpr int shortestTalkMs = tailMs + 300; // less is a slip, not words
+constexpr int tapMs = 350; // the key was down for less: hands-free on or off
+constexpr int quietMs = 3 * 60 * 1000; // then hands-free listening ends by itself
+constexpr int againMs = 400; // after a request, before it listens again
+const QString nothingHeard = QStringLiteral("No speech heard"); // the brain's (server/session.py)
 // Whisper is less sure of a word at the very start of a recording.
 constexpr int leadMs = 300;
 constexpr int drawingMs = 6000; // while Freefall acts: what they show may be gone soon
 constexpr int drawingsAfterMs = 20000; // after a request, without an answer above the windows
+constexpr int earlierRequests = 6; // like the brain's own (server/session.py)
+constexpr qint64 earlierMs = 30 * 60 * 1000;
+constexpr int earlierRequestChars = 100; // six of both fit in the 2000 the brain takes
+constexpr int earlierResultChars = 150;
 constexpr int hideMs = 400; // for the window to be gone and the one below to have the focus
 const QString anyLanguage = QStringLiteral("auto");
 // Those the brain has a name for (audio/stt.py).
@@ -35,6 +46,14 @@ constexpr int localMaxWidth = 1280; // a local model reads a smaller screenshot 
 bool needsFullScreenshot(const QString &spec)
 {
     return spec.contains(QLatin1String("holo"), Qt::CaseInsensitive);
+}
+
+/// "Stop listening" and nothing else.
+bool endsListening(const QString &text)
+{
+    static const QRegularExpression words(QStringLiteral("^\\W*(?:(?:please )?(?:stop|quit) listening|stop|stop it)(?: now| please|, please)?\\W*$"),
+                                          QRegularExpression::CaseInsensitiveOption);
+    return words.match(text).hasMatch();
 }
 
 KConfigGroup group(const KSharedConfig::Ptr &config)
@@ -114,12 +133,28 @@ App::App(const QString &brain, const QString &client, KSharedConfig::Ptr config,
     connect(&m_recorder, &Recorder::levelChanged, this, &App::levelChanged);
     connect(&m_recorder, &Recorder::awake, this, &App::signChanged);
     connect(&m_recorder, &Recorder::full, this, &App::finishTalking);
+    // Queued: both can close the microphone that is just being read.
+    connect(&m_recorder, &Recorder::talkStarted, this, [this] {
+        if (waiting()) {
+            closeAnswer(); // it must not be in the picture of the screen
+            talkingStarted();
+        }
+    }, Qt::QueuedConnection);
+    connect(&m_recorder, &Recorder::talkEnded, this, [this] {
+        if (m_handsFree && m_state == State::Listening) {
+            finishTalking();
+        }
+    }, Qt::QueuedConnection);
+    connect(&m_messages, &Messages::modelReset, this, &App::forgetRequests);
+    m_quiet.setSingleShot(true);
+    m_quiet.setInterval(quietMs);
+    connect(&m_quiet, &QTimer::timeout, this, &App::quietForLong);
     if (m_voice != VoiceOff) {
         QTimer::singleShot(0, this, &Recorder::warmUp);
     }
     connect(&m_recorder, &Recorder::failed, this, [this](const QString &why) {
         m_quietStop = true;
-        stop();
+        stop(); // hands-free too
         report(Messages::Error, why);
     });
 
@@ -136,6 +171,11 @@ App::App(const QString &brain, const QString &client, KSharedConfig::Ptr config,
         m_heardMs = m_clock.elapsed();
         m_answerTo = text;
         m_messages.add(Messages::Request, text);
+        if (m_handsFree && endsListening(text)) {
+            m_quietStop = true;
+            stop();
+            report(Messages::Note, i18n("Stopped listening."));
+        }
     });
     connect(&m_run, &ClientRun::step, this, [this](const QString &line, bool ok, const QString &error) {
         m_planned = m_planned || ok;
@@ -171,6 +211,13 @@ App::App(const QString &brain, const QString &client, KSharedConfig::Ptr config,
         }
         m_drawings.apply(drawing, m_runActs ? drawingMs : -1);
     });
+    connect(&m_run, &ClientRun::looksAt, this, [this](const QPoint &corner) {
+        if (m_screen && corner != *m_screen) {
+            m_messages.add(Messages::Note,
+                           i18n("Freefall can't see the monitor your mouse is on, so it looked at another one. "
+                                "To share more monitors, press “Choose monitors again” in the settings."));
+        }
+    });
     connect(&m_run, &ClientRun::summarized, this, [this](const QString &text) {
         m_summary = text;
     });
@@ -179,7 +226,9 @@ App::App(const QString &brain, const QString &client, KSharedConfig::Ptr config,
     });
     connect(&m_run, &ClientRun::errorReported, this, [this](const QString &message) {
         m_lastError = message;
-        m_messages.add(Messages::Error, message);
+        if (!m_handsFree || message != nothingHeard) {
+            m_messages.add(Messages::Error, message); // hands-free it was only a noise
+        }
     });
     connect(&m_run, &ClientRun::ended, this, &App::runEnded);
 }
@@ -205,6 +254,7 @@ void App::setProvider(Provider provider)
         return;
     }
     m_provider = provider;
+    forgetRequests(); // they were not for the new one
     auto settings = group(m_config);
     settings.writeEntry("Provider", providerName(provider));
     m_config->sync();
@@ -226,6 +276,31 @@ void App::setActing(bool acting)
         m_acting = acting;
         Q_EMIT actingChanged();
     }
+}
+
+bool App::canStayOpen()
+{
+    return KWindowSystem::isPlatformWayland(); // KWin's; checked again each time
+}
+
+bool App::stayOpen() const
+{
+    return canStayOpen() && group(m_config).readEntry("StayOpen", false);
+}
+
+void App::setStayOpen(bool stay)
+{
+    if (stay != stayOpen()) {
+        auto settings = group(m_config);
+        settings.writeEntry("StayOpen", stay);
+        m_config->sync();
+        Q_EMIT stayOpenChanged();
+    }
+}
+
+void App::couldNotStayOpen()
+{
+    m_messages.add(Messages::Note, i18n("The window hid for this request: Plasma could not keep it out of the picture or hand the keyboard to another window. Keeping it open needs Plasma 6.6 or newer."));
 }
 
 bool App::canAct() const
@@ -255,6 +330,7 @@ void App::setVoice(Voice voice)
 {
     if (voice != m_voice) {
         m_voice = voice;
+        setHandsFree(false);
         auto settings = group(m_config);
         settings.writeEntry("Voice", voiceName(voice));
         m_config->sync();
@@ -347,6 +423,16 @@ bool App::listening() const
     return m_recorder.isRecording();
 }
 
+bool App::handsFree() const
+{
+    return m_handsFree;
+}
+
+bool App::waiting() const
+{
+    return m_handsFree && listening() && m_state == State::Idle;
+}
+
 bool App::hearing() const
 {
     return listening() && m_recorder.isAwake();
@@ -359,6 +445,14 @@ qreal App::level() const
 
 QString App::signText() const
 {
+    if (m_handsFree && listening()) {
+        if (!hearing()) {
+            return i18n("Turning on the microphone…");
+        }
+        return m_state == State::Listening ? i18n("Listening… pause when you're done")
+            : m_talkShortcut.isEmpty()     ? i18n("Hands-free: say what you want")
+                                           : i18nc("%1 is a key combination", "Hands-free: say what you want. Tap %1 to stop.", m_talkShortcut);
+    }
     if (listening()) {
         return hearing() ? i18n("Listening… let go when you're done") : i18n("Turning on the microphone…");
     }
@@ -383,6 +477,21 @@ bool App::answerFailed() const
 bool App::answerIsMarkdown() const
 {
     return m_answerKind == AnswerKind::Markdown;
+}
+
+void App::setScreenPicker(std::function<std::optional<QPoint>()> picker)
+{
+    m_screenPicker = std::move(picker);
+}
+
+void App::pickScreensAgain()
+{
+    m_pickScreens = true;
+}
+
+bool App::severalScreens() const
+{
+    return m_screenPicker && m_screenPicker().has_value();
 }
 
 void App::setCanDraw(bool can)
@@ -431,8 +540,31 @@ void App::report(int kind, const QString &text, const QString &detail)
     }
 }
 
+bool App::voiceReady()
+{
+    if (m_voice == VoiceOff) {
+        needSetting(i18n("Choose how Freefall turns your voice into text in the settings, then try again."));
+    } else if (m_voice == VoiceOpenRouter && !keySaved() && !m_keys.inMemory(openRouterKey)) {
+        needSetting(i18n("Voice through OpenRouter needs your OpenRouter key. Add it in the settings, then try again."));
+    } else if (m_voice == VoiceLocal && !m_speechModel.ready()) {
+        needSetting(i18n("Download the speech model in the settings, then try again."));
+    } else {
+        return true;
+    }
+    return false;
+}
+
 void App::startTalking(bool fromWindow)
 {
+    if (m_handsFree) {
+        const bool talking = m_state == State::Listening;
+        setHandsFree(false);
+        if (talking) {
+            m_quietStop = true;
+            stop(); // what is said right now is not for Freefall
+        }
+        return;
+    }
     if (listening()) {
         ++m_releases; // the keys slipped for a moment: it is the same sentence
         return;
@@ -441,35 +573,40 @@ void App::startTalking(bool fromWindow)
         return;
     }
     closeAnswer(); // it must not be in the picture of the screen
-    m_answerTo.clear();
     m_fromShortcut = !fromWindow;
-    if (m_voice == VoiceOff) {
-        needSetting(i18n("Choose how Freefall turns your voice into text in the settings, then try again."));
-    } else if (m_voice == VoiceOpenRouter && !keySaved() && !m_keys.inMemory(openRouterKey)) {
-        needSetting(i18n("Voice through OpenRouter needs your OpenRouter key. Add it in the settings, then try again."));
-    } else if (m_voice == VoiceLocal && !m_speechModel.ready()) {
-        needSetting(i18n("Download the speech model in the settings, then try again."));
+    if (!voiceReady()) {
+        return;
+    }
+    const QString why = m_recorder.start();
+    if (why.isEmpty()) {
+        m_held.start();
+        m_heldMs = tapMs; // the time limit can end it before the key does
+        talkingStarted();
     } else {
-        const QString why = m_recorder.start();
-        if (why.isEmpty()) {
-            m_clientState.clear();
-            m_quietStop = false;
-            m_spoken = true;
-            setState(State::Listening);
-            Q_EMIT listeningChanged();
-            if (looks() && !fromWindow) {
-                Q_EMIT hideRequested();
-            }
-            getReady(); // while the user talks
-            return;
-        }
         refuse(why);
     }
 }
 
+/// The microphone is open and the user talks.
+void App::talkingStarted()
+{
+    m_quiet.stop();
+    m_answerTo.clear();
+    m_clientState.clear();
+    m_quietStop = false;
+    m_spoken = true;
+    setState(State::Listening);
+    Q_EMIT listeningChanged();
+    if (looks() && m_fromShortcut) {
+        Q_EMIT hideRequested();
+    }
+    getReady(); // while the user talks
+}
+
 void App::stopTalking()
 {
-    if (listening()) {
+    if (listening() && !m_handsFree) {
+        m_heldMs = m_held.elapsed();
         QTimer::singleShot(tailMs, this, [this, request = m_requests, release = ++m_releases] {
             if (m_requests == request && m_releases == release) {
                 finishTalking();
@@ -478,21 +615,67 @@ void App::stopTalking()
     }
 }
 
+void App::setHandsFree(bool on)
+{
+    if (on == m_handsFree) {
+        return;
+    }
+    m_handsFree = on;
+    AppLog::write("microphone", on ? QStringLiteral("hands-free on") : QStringLiteral("hands-free off"));
+    if (!on) {
+        m_quiet.stop();
+        if (m_state == State::Idle) {
+            closeMicrophone();
+        }
+    }
+    Q_EMIT listeningChanged();
+}
+
+void App::waitForTalk()
+{
+    if (!m_handsFree || busy() || listening()) {
+        return;
+    }
+    m_fromShortcut = true; // the window stays out of the way, answers go above all windows
+    const QString why = m_recorder.startWaiting();
+    if (!why.isEmpty()) {
+        setHandsFree(false);
+        refuse(why);
+        return;
+    }
+    m_quiet.start();
+    Q_EMIT listeningChanged();
+}
+
+void App::quietForLong()
+{
+    if (waiting()) {
+        setHandsFree(false);
+        report(Messages::Note, i18n("Nobody talked for a while, so Freefall stopped listening."));
+    }
+}
+
 void App::finishTalking()
 {
-    if (!listening()) {
+    if (m_state != State::Listening) {
         return;
     }
     const bool heard = m_recorder.hasSound();
     QByteArray recording = m_recorder.stop();
     Q_EMIT listeningChanged();
-    const bool tapped = recording.size() < qsizetype(Recorder::rate) * 2 * shortestTalkMs / 1000;
-    if (tapped || !heard) {
+    if (!m_handsFree && m_heldMs < tapMs) {
         m_quietStop = true;
-        stop();
+        setHandsFree(true);
+        endRequest(); // runEnded() goes on to waitForTalk()
+        return;
+    }
+    const bool slipped = recording.size() < qsizetype(Recorder::rate) * 2 * shortestTalkMs / 1000;
+    if (slipped || !heard) {
+        m_quietStop = true;
+        endRequest();
         report(Messages::Note,
-               tapped ? i18n("Nothing was recorded. Hold the key or the button while you talk.")
-                      : i18n("The microphone gave no sound. Check System Settings > Sound: it may be muted."));
+               slipped ? i18n("Nothing was recorded. Hold the key or the button while you talk.")
+                       : i18n("The microphone gave no sound. Check System Settings > Sound: it may be muted."));
         return;
     }
     recording.prepend(QByteArray(qsizetype(Recorder::rate) * 2 * leadMs / 1000, '\0'));
@@ -583,6 +766,7 @@ void App::chooseModel(const QString &spec)
         return;
     }
     auto settings = group(m_config);
+    forgetRequests();
     settings.writeEntry(m_provider == Local ? "LocalModel" : "OpenRouterModel", spec);
     m_config->sync();
     Q_EMIT choiceChanged();
@@ -726,6 +910,7 @@ void App::send(const QString &request)
     if (text.isEmpty() || busy()) {
         return;
     }
+    closeMicrophone(); // hands-free: it listens again after this one
     closeAnswer();
     m_fromShortcut = false;
     m_answerTo = text;
@@ -759,6 +944,16 @@ void App::getReady()
     m_replies.clear();
     m_steps.clear();
     m_summary.clear();
+    QStringList earlier;
+    for (const Earlier &one : std::as_const(m_earlier)) {
+        if (!one.age.hasExpired(earlierMs)) {
+            earlier.append(QStringLiteral("- the user asked: %1; result: %2").arg(one.request, one.result));
+        }
+    }
+    if (!earlier.isEmpty()) {
+        earlier.prepend(QStringLiteral("Requests just before this one, oldest first:"));
+    }
+    m_run.setEarlier(earlier.join(u'\n'));
     const bool haveKey = keySaved() || m_keys.inMemory(openRouterKey);
     if (m_provider == Local && model().isEmpty()) {
         needSetting(i18n("Choose a local model in the settings, then ask again."));
@@ -810,6 +1005,10 @@ void App::startRun()
     options.token = m_engine.token();
     options.draw = m_canDraw;
     options.fakeScreen = m_provider == Demo;
+    options.screen = m_screen = m_screenPicker && looks() ? m_screenPicker() : std::nullopt;
+    if (options.screen) {
+        options.pickScreens = std::exchange(m_pickScreens, false);
+    }
     options.act = m_runActs = acting();
     options.maxWidth = m_provider == Local && !needsFullScreenshot(model()) ? localMaxWidth : 0;
     if (talking) {
@@ -867,7 +1066,37 @@ void App::answerConfirm(bool approve, bool allowTyping)
     });
 }
 
+void App::forgetRequests()
+{
+    m_earlier.clear();
+    m_run.setEarlier({});
+}
+
+void App::rememberRequest(const QString &outcome)
+{
+    if (m_answerTo.isEmpty() || outcome == QLatin1String("declined")) {
+        return; // nothing was understood, or nothing was sent
+    }
+    QString result = (m_replies.isEmpty() ? m_steps : m_replies).join(QStringLiteral("; "));
+    if (!m_summary.isEmpty()) {
+        result += QStringLiteral(" ") + m_summary;
+    }
+    const QString end = outcome != QLatin1String("done") ? outcome : m_planned && !m_runActs ? QStringLiteral("only planned, not done") : QStringLiteral("done");
+    m_earlier.append(Earlier{m_answerTo.simplified().left(earlierRequestChars), QStringLiteral("%1 (%2)").arg(result.simplified().left(earlierResultChars), end), {}});
+    m_earlier.last().age.start();
+    while (m_earlier.size() > earlierRequests) {
+        m_earlier.removeFirst();
+    }
+}
+
+/// The user's Stop: hands-free listening ends as well.
 void App::stop()
+{
+    setHandsFree(false);
+    endRequest();
+}
+
+void App::endRequest()
 {
     closeMicrophone();
     closeAnswer();
@@ -888,6 +1117,7 @@ void App::stop()
 
 void App::refuse(const QString &why)
 {
+    setHandsFree(false); // the next one would fail the same way
     closeMicrophone();
     ++m_requests;
     m_request.clear();
@@ -922,10 +1152,22 @@ void App::runEnded(const QString &outcome, const QString &message)
             : message.isEmpty()                      ? i18n("The request failed.")
                                                      : message;
     }
+    if (m_handsFree && m_lastError == nothingHeard) {
+        text.clear();
+    }
     if (!text.isEmpty() && (kind != Messages::Error || text != m_lastError)) {
         m_messages.add(kind, text, m_planned && kind == Messages::Note ? timing() : QString());
     }
+    rememberRequest(outcome);
     setState(State::Idle);
+    if (m_handsFree && outcome == QLatin1String("declined")) {
+        setHandsFree(false);
+    }
+    QTimer::singleShot(againMs, this, &App::waitForTalk);
+    if (m_handsFree && m_lastError == nothingHeard) {
+        m_runActs = false;
+        return;
+    }
     const bool acted = std::exchange(m_runActs, false);
     if (outcome == QLatin1String("stopped")) {
         m_drawings.clear();
