@@ -211,6 +211,9 @@ def match(
     request = _POLITE.sub("", text.strip())
     if please := _PLEASE_SUFFIX.search(request):
         request = request[: please.start()].rstrip().removesuffix(",")
+    # "open up Firefox" is "open Firefox". Only a lowercase "up": a capital one
+    # may start a name ("open Up Next").
+    request = re.sub(r"^([Oo]pen)\s+up\s+(?=\S)", r"\1 ", request)
     if match_open := re.fullmatch(r"open\s+(.+)", request, re.I):
         rest = match_open[1]
         quoted = _quoted(rest)

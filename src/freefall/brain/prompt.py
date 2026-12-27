@@ -136,6 +136,23 @@ OPEN_COMMAND_LINE = (
     "copy X Y W H              (copy that part of the screenshot to the clipboard as a picture; paste it with press cmd+v)\n"
 )
 
+# The same for a Linux client that runs `open` lines (capability `open`). A
+# typed address needs the right field to have the focus, and full screen
+# clients ask the user before they type; a link needs neither.
+_LINUX_SEARCH_LINE = """- Press win (the Super key) to open the app search, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps."""
+_LINUX_OPEN_LINES = """- To open an app, a folder or a web page, write open "Name" or open "https://..." (open "Firefox", open "Downloads", open "https://example.com"). It works from any window: never use the app search or a browser's address bar for that. A web page opens in the user's browser, so do not open the browser first.
+- Inside an app, prefer keyboard shortcuts: ctrl+l for the browser address bar, ctrl+t for a new tab. alt+tab switches apps."""
+LINUX_OPEN_COMMAND_LINE = 'open "Name" | open "https://example.com"   (open an app, a folder or a web page)\n'
+
+# Linux clients that draw have no Guide mode switch: the same request box takes
+# "where is ..." and "how do I ..." too.
+LINUX_SHOW_ME = """- When the user asks where something is or how to do something, show it instead of doing it: box or arrow the place (step 1, step 2 for several), then answer and done. Marks and answers always reach the user, in dry-run too, so never reply that you cannot show it.
+- The whole desktop counts, not only the app in front: the panel, its app launcher, the clock and the small system tray icons (sound, network, battery), usually along the bottom edge. For the volume, box the speaker icon.
+- If the place itself is not visible, mark the visible thing that leads there (a menu, an icon, the app launcher) and write the remaining steps in the answer. If a small icon is hard to tell, inspect that area first. Never mark a place that is not in the screenshot; then only answer.
+- You see one monitor, and the user may have more. Not every monitor has a panel: when this screenshot shows none, never guess where it would be. Mark nothing; answer that it is on another monitor, and that Freefall looks at the monitor with the mouse pointer: move it there and ask again.
+- Freefall's own window and its small "Listening" or "Got it" sign may be on screen. The user never asks about them.
+"""
+
 # Background mode acts inside one app at a time without the user's focus or
 # pointer. Said every turn, because a model's habit is Spotlight first.
 BACKGROUND_HINT = (
@@ -259,6 +276,7 @@ def system_prompt(
     platform: str | None = None,
     language: str = "",
     app_client: bool = False,
+    can_open: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
 ) -> str:
@@ -266,6 +284,9 @@ def system_prompt(
 
     app_client: the Freefall app executes the lines (it has `open "Name"`):
     on macOS the prompt lists it and stops suggesting Spotlight.
+
+    can_open: the client runs `open "..."` lines (capability `open`): the
+    same for Linux, where not every client does.
 
     pointer: add the `point "..."` line. Its instruction carries no
     coordinates, so it reads the same in every space.
@@ -286,8 +307,14 @@ def system_prompt(
         prompt = prompt.replace(_MAC_SPOTLIGHT_LINE, _MAC_OPEN_LINES).replace(
             "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1
         )
+    if can_open and not guide and platform == "linux":
+        prompt = prompt.replace(_LINUX_SEARCH_LINE, _LINUX_OPEN_LINES).replace(
+            "wait MS ", LINUX_OPEN_COMMAND_LINE + "wait MS ", 1
+        )
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")
+    elif platform == "linux" and not guide:
+        prompt = prompt.replace(DRAW_SECTION, DRAW_SECTION + LINUX_SHOW_ME)
     if space == "norm1000":
         prompt = prompt.replace("coordinates are pixels in the attached screenshot, origin top-left", GRID_NOTE)
         if guide:

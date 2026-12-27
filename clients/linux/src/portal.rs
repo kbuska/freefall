@@ -92,6 +92,17 @@ impl Stream {
     }
 }
 
+/// The stream to capture and the others: the monitor with its corner `at`,
+/// else the first one. None without a stream.
+pub fn choose(mut streams: Vec<Stream>, at: Option<[i32; 2]>) -> Option<(Stream, Vec<Stream>)> {
+    if streams.is_empty() {
+        return None;
+    }
+    let wanted = at.and_then(|at| streams.iter().position(|s| s.position == Some(at)));
+    let chosen = streams.remove(wanted.unwrap_or(0));
+    Some((chosen, streams))
+}
+
 /// The window list a Wayland session can offer: in Private mode the one
 /// window the user picked for the target, filling the stream. Wayland does
 /// not say which process owns that window; the binding is the user's pick.
@@ -327,6 +338,20 @@ mod tests {
                 }]
             );
         }
+    }
+
+    #[test]
+    fn the_stream_of_the_wanted_monitor_is_chosen() {
+        let at = |x| Stream {
+            node: x as u32,
+            position: Some([x, 0]),
+            ..Default::default()
+        };
+        let node = |want| choose(vec![at(10), at(20), at(30)], want).map(|(s, others)| (s.node, others.len()));
+        assert_eq!(node(Some([20, 0])), Some((20, 2)));
+        assert_eq!(node(Some([99, 0])), Some((10, 2)), "not shared: the first one");
+        assert_eq!(node(None), Some((10, 2)));
+        assert_eq!(choose(Vec::new(), Some([0, 0])), None);
     }
 
     #[test]

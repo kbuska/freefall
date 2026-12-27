@@ -126,6 +126,14 @@ BACKGROUND_OPENED = (
     "again to bring it forward; carry on with the task, or write done if opening it was the task."
 )
 
+# The same `open` line right after it ran: another tab or window, never
+# progress. A page can load for longer than a turn takes, and until then the
+# screenshot still shows what was there before.
+OPENED_AGAIN = (
+    "{line} already ran and was not run again: it would only open a second tab or window. It can take a moment "
+    "to show. If opening it was the whole task, write done now. If you need to see it first, write wait 1500."
+)
+
 # Roles that keep keyboard focus once clicked or pressed (Return there
 # submits the field's form or does nothing; it presses no button).
 # "field", "combobox" and "password" (a password field, listed by role and
@@ -263,6 +271,8 @@ class BrainConfig:
     draw_visible: bool = False
     # The Freefall app client runs the lines: it can `open "Name"` (prompt.py).
     app_client: bool = False
+    # Off macOS: the client says it runs `open "..."` (capability `open`).
+    can_open: bool = False
     # Background mode: input goes to one app's pid, so global shortcuts
     # (Spotlight, Start, the app switcher) never reach the system. They are
     # refused here with feedback, and the rest of that turn is skipped: its
@@ -720,6 +730,8 @@ class Brain:
         # right after an action: a video, a ticker, an animated ad.
         self._changing_areas: list[list[int]] = []
         self._repeat_blocked: list[str] = []  # display lines for the stuck result
+        self._open_line: str | None = None  # the `open` line that ran last, with no action after it
+        self._reopened = False  # the model was told once that it is open already
         self._prev_done = False  # the last turn that acted also wrote done (and was refused)
         self._turn_typed = False  # this turn has a type line among its actions (type, write, type #N)
         self._turn_submits = False  # this turn's last typing was submitted with Return (an installer's "y")
@@ -736,6 +748,7 @@ class Brain:
         self._spoke = False  # a say or answer line ran in this run
         self._answered = False  # an answer line ran since the last refused draw-only done
         self._draw_refused = False  # a done after only drawings was refused in this run
+        self._said_since = False  # a say line ran since that refusal
         self._ran_action = False  # an action (click, type, press, ...) ran in this run
         self._drew = False  # a drawing (box, circle, ...) ran in this run
 
@@ -947,7 +960,7 @@ class Brain:
                     self._finish_timing(timing)
                     return
                 self.confirmed.append(f"{cmd.as_written} (refused: background mode)")
-                can_open = self.cfg.app_client and resolve_platform(self.cfg.platform) == "macos"
+                can_open = self.cfg.can_open or (self.cfg.app_client and resolve_platform(self.cfg.platform) == "macos")
                 how = (
                     'To launch or switch to an app write open "App Name".'
                     if can_open
@@ -1629,7 +1642,11 @@ class Brain:
             timing.extra["verdict"] = "deny"
             timing.extra["repeat_skipped"] = True
             self._repeat_blocked.append("type [redacted]" if cmd.verb in ("type", "el_type") else cmd.as_written)
-            self.confirmed.append(f"{cmd.as_written} (skipped: the same action already ran in the last two turns)")
+            if cmd.as_written == self._open_line:
+                self.confirmed.append(f"{cmd.as_written} (skipped: it is open already)")
+                self.feedback.append(OPENED_AGAIN.format(line=cmd.as_written))
+            else:
+                self.confirmed.append(f"{cmd.as_written} (skipped: the same action already ran in the last two turns)")
             self.print(f"  SKIPPED {cmd.raw}: repeated")
             self._log("repeat_skipped", line=cmd.raw)
             self._finish_timing(timing)
@@ -1664,7 +1681,7 @@ class Brain:
         elif cmd.verb == "say":
             self.print(f'say: "{cmd.args["text"]}"')
             self.said.append(cmd.args["text"])
-            self._spoke = True
+            self._spoke = self._said_since = True
         elif cmd.verb in ("answer", "el_answer"):
             self.print(f"answer: {len(cmd.args['text'])} chars")
             self.said.append(cmd.args["text"])
@@ -1872,6 +1889,8 @@ class Brain:
                 # model opened the app again and again ("switch to safari"
                 # repeated for 23 s, public benchmark).
                 self.feedback.append(BACKGROUND_OPENED.format(line=cmd.as_written))
+        if cmd.verb in MUTATING and res.error is None:
+            self._open_line, self._reopened = (cmd.as_written if cmd.verb == "open" else None), False
         if res.error:
             timing.extra["error"] = res.error
             self._not_run(cmd)
@@ -2190,6 +2209,7 @@ class Brain:
             platform=self.cfg.platform,
             language=self.cfg.language,
             app_client=self.cfg.app_client,
+            can_open=self.cfg.can_open,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
         )
@@ -2414,7 +2434,8 @@ class Brain:
 
     def _repeats(self, cmd: Command) -> bool:
         """Record an action line; True when it should not run: the last two
-        turns ran these same actions and this turn is starting a third copy."""
+        turns ran these same actions and this turn is starting a third copy, or
+        it opens again what the last action opened."""
         i = len(self._turn_actions)
         self._turn_actions.append(cmd.as_written)
         if cmd.verb in ("type", "el_type"):  # parsed: `write` and `type"x"` count too
@@ -2423,6 +2444,8 @@ class Brain:
             self._turn_submits = has_line_break(text) or "\t" in text or "\x19" in text
         elif self._turn_typed and cmd.verb == "press" and (RETURN_KEYS | {"tab"}) & set(cmd.args.get("keys", ())):
             self._turn_submits = True
+        if cmd.verb == "open" and cmd.as_written == self._open_line:
+            return True
         return self._repeat_streak >= 1 and self._turn_actions == self._prev_actions[: i + 1]
 
     def _repeats_typing(self) -> bool:
@@ -2598,6 +2621,11 @@ class Brain:
             # After a refusal the model said, with answer, that the task only
             # asked to show something: the drawing and its answer are the reply.
             return False
+        if self._draw_refused and self._said_since and not ACTION_AFTER.search(task):
+            # The same with say, for a task that names no action ("it's my
+            # volume", a misheard "where's my volume"): refusing it again made
+            # the model answer until its turns ran out.
+            return False
         return not (self._spoke and QUESTION_TASK.search(task))
 
     def _after_repeat(self, changes0: int | None, result: RunResult) -> bool:
@@ -2641,8 +2669,14 @@ class Brain:
         self._prev_actions = list(acts)
         self._prev_done = done
         if len(self._repeat_blocked) == len(acts):
+            if set(acts) == {self._open_line} and not self._reopened:
+                self._reopened = True  # OPENED_AGAIN told it what to do instead
+                return False
             result.status = "stuck"
             result.error = ("skipped a third attempt at the same actions: " + "; ".join(self._repeat_blocked))[:300]
+            if set(acts) == {self._open_line}:
+                result.error = f"skipped opening the same thing again: {acts[0]}"[:300]
+                result.stuck_reason = "it is open, but the model kept asking to open it again instead of going on"
             if self._turn_typed:
                 result.stuck_reason = (
                     "the same text was typed in 2 turns in a row without finishing the task, so it was not "
@@ -3167,7 +3201,7 @@ class Brain:
                 summary = self._done_summary
                 self.print("done refused: only drawings ran, the task asks for an action")
                 self._log("done_check", ok=False, reason="only drawings ran")
-                self._draw_refused, self._answered = True, False
+                self._draw_refused, self._answered, self._said_since = True, False, False
                 self.feedback.append(
                     "You wrote done, but you only drew on the screen (box, circle, ...), and a drawing changes "
                     "nothing in the app. If the task only asked to show it, say so with answer and done: "

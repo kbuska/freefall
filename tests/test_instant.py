@@ -73,6 +73,10 @@ from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connect
         ("type\thello", "type", dict(text="hello")),
         ("type\u00a0hello", "type", dict(text="hello")),
         ("open Safari", "open", dict(text="Safari")),
+        ("Open up Safari", "open", dict(text="Safari")),
+        ("open up cnn.com", "open", dict(text="https://cnn.com")),
+        ("open up the Downloads folder", "open", dict(text="Downloads")),
+        ("open Up Next", "open", dict(text="Up Next")),
         ("open\tSafari", "open", dict(text="Safari")),
         ("open\u00a0Safari", "open", dict(text="Safari")),
         ("open the Downloads folder", "open", dict(text="Downloads")),
@@ -310,7 +314,7 @@ class NoNetwork:
 
 
 @asynccontextmanager
-async def client(mode="dry-run", **cfg):
+async def client(mode="dry-run", platform=None, **cfg):
     # A real provider and decider spec with no key set: instant commands must
     # not need either.
     config = Config(**{"provider": "openai:gpt-6-luna", "decider": "openai:gpt-6-luna", "stt": "fake:search", **cfg})
@@ -323,6 +327,7 @@ async def client(mode="dry-run", **cfg):
                 mode=mode,
                 modes=["dry-run", "background", "drive"],
                 drive_consent=True,
+                **({"platform": platform} if platform else {}),
                 **owner_fields(),
                 displays=[dict(id=7, width_pt=64, height_pt=48, scale=2, origin=[100, 50])],
             )
@@ -574,6 +579,51 @@ def test_unmatched_text_still_goes_to_the_model(monkeypatch):
 
     asyncio.run(run())
     assert built == ["openai:gpt-6-luna", "openai:gpt-6-luna"]
+
+
+@pytest.mark.parametrize("key", [True, False])
+def test_on_linux_an_open_no_app_has_the_name_of_goes_to_the_model(monkeypatch, key):
+    as_brain_host(monkeypatch, "linux")
+    seen = []
+
+    class Planner:
+        name = "fake:test"
+        timing = None
+
+        async def stream(self, messages, *a, **kw):
+            seen.append(str(messages))
+            yield 'open "https://mail.google.com"\n'
+            yield 'done "Opened Gmail"\n'
+
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *a, **kw: Planner())
+    if key:
+        monkeypatch.setenv("OPENAI_API_KEY", "test-key")  # stand-in planner, but its key is checked
+    else:
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    async def run():
+        async with client("dry-run", platform="linux", decider="fake") as (ws, s):
+            await send(ws, "input.text.append", text="Open up my Gmail.")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'open "Gmail"'
+            await ack(ws, c, ok=False, error="open_not_found")
+            if not key:
+                assert "no app or folder" in (await until(ws, "error", code="instant"))["message"]
+                await asyncio.wait_for(s.job, 3)
+                assert s.stopped
+                return
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'open "https://mail.google.com"'
+            await ack(ws, c)
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])  # done
+            await asyncio.wait_for(s.job, 5)
+            assert not s.stopped
+
+    asyncio.run(run())
+    if key:
+        assert "Open up my Gmail." in seen[0] and "was already tried" in seen[0]
+    else:
+        assert not seen
 
 
 @pytest.mark.parametrize(

@@ -11,20 +11,20 @@ use std::rc::Rc;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-use freefall_client_core::backend::{Capture, Frame, Input};
-use freefall_client_core::plan::PlannedEvent;
+use freefall_client_core::backend::{Capture, Frame};
 use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
-use freefall_client_core::protocol::{DisplayInfo, Mode};
+use freefall_client_core::protocol::DisplayInfo;
 use zbus::blocking::Connection;
 use zbus::proxy::CacheProperties;
 use zbus::zvariant::{ObjectPath, OwnedFd, OwnedObjectPath, OwnedValue, Value};
 
-use crate::input::{self, Op};
+use crate::input::{Op, Poster};
 use crate::keysyms;
 use crate::monitor;
 use crate::pixels::{self, Canvas};
 use crate::portal::{self, DESTINATION, OBJECT, Stream};
 use crate::restore;
+use freefall_client_core::runner::Screens;
 
 fn e<E: std::fmt::Display>(err: E) -> String {
     format!("portal: {err}")
@@ -138,12 +138,20 @@ impl Portal {
     /// session). `private` is the `--private` name in Private mode (a window
     /// source), None for full screen. Shows the compositor's picker unless a
     /// saved restore token for this kind of session still works (public
-    /// #2608, `restore`).
-    pub fn start(mut self, private: Option<&str>, remote: bool) -> Result<PortalSession, String> {
-        let key = restore::Key::new(remote, private);
+    /// #2608, `restore`). With `screens.at`, the user may share several
+    /// monitors, and the session streams the one there.
+    pub fn start(mut self, private: Option<&str>, remote: bool, screens: Screens) -> Result<PortalSession, String> {
+        let screens = if private.is_some() { Screens::default() } else { screens };
+        let mut key = restore::Key::new(remote, private);
+        if screens.at.is_some() {
+            key = key.several();
+        }
         let store = restore::store_for(&key);
+        if let (true, Some(s)) = (screens.ask, &store) {
+            s.forget(&key);
+        }
         let (session, restored) = restore::start_with(store.as_ref(), &key, |token| {
-            self.start_once(private.is_some(), remote, token)
+            self.start_once(private.is_some(), remote, screens.at, token)
         })?;
         // A remembered window skips the picker: say which, and how to pick again.
         if let (true, Some(s)) = (restored, &store)
@@ -160,20 +168,22 @@ impl Portal {
         &mut self,
         private: bool,
         remote: bool,
+        at: Option<[i32; 2]>,
         restore_token: Option<&str>,
     ) -> Result<(PortalSession, Option<String>), String> {
         let session = self.create_session(if remote { RD } else { SC })?;
-        let started = self.select_and_start(&session, private, remote, restore_token);
+        let started = self.select_and_start(&session, private, remote, at, restore_token);
         if started.is_err() {
             // A session left open would keep its grant (and an indicator).
             close_session(&self.conn, &session);
         }
-        let (stream, fd, new_token) = started?;
+        let (stream, others, fd, new_token) = started?;
         Ok((
             PortalSession {
                 conn: self.conn.clone(),
                 handle: session,
                 stream,
+                others,
                 fd: Some(fd),
             },
             new_token,
@@ -185,8 +195,9 @@ impl Portal {
         session: &OwnedObjectPath,
         private: bool,
         remote: bool,
+        at: Option<[i32; 2]>,
         restore_token: Option<&str>,
-    ) -> Result<(Stream, OwnedFd, Option<String>), String> {
+    ) -> Result<(Stream, Vec<Stream>, OwnedFd, Option<String>), String> {
         let handle = ObjectPath::from(session);
         if remote {
             let token = self.token();
@@ -200,7 +211,7 @@ impl Portal {
             let mut o = Options::new();
             o.insert("handle_token", Value::from(token.to_string()));
             o.insert("types", Value::from(portal::source_type(private)));
-            o.insert("multiple", Value::from(false));
+            o.insert("multiple", Value::from(at.is_some()));
             if cursor {
                 o.insert("cursor_mode", Value::from(portal::CURSOR_EMBEDDED));
             }
@@ -221,7 +232,7 @@ impl Portal {
         o.insert("handle_token", Value::from(token.as_str()));
         let results = self.request(if remote { RD } else { SC }, "Start", &token, &(&handle, "", o))?;
         let streams = results.get("streams").map(|v| parse_streams(v)).unwrap_or_default();
-        let stream = streams.into_iter().next().ok_or("the portal started no stream")?;
+        let (stream, others) = portal::choose(streams, at).ok_or("the portal started no stream")?;
         if private {
             portal::validate_private_source(&stream)?;
         }
@@ -242,7 +253,7 @@ impl Portal {
             .body()
             .deserialize()
             .map_err(e)?;
-        Ok((stream, fd, new_token))
+        Ok((stream, others, fd, new_token))
     }
 }
 
@@ -338,6 +349,8 @@ pub struct PortalSession {
     conn: Connection,
     handle: OwnedObjectPath,
     pub stream: Stream,
+    /// The other monitors the user shares. Nothing reads their pictures.
+    pub others: Vec<Stream>,
     /// The PipeWire remote; taken by the frame source.
     pub fd: Option<OwnedFd>,
 }
@@ -448,13 +461,23 @@ impl Capture for PortalCapture {
             return Vec::new();
         };
         let scale = size[0] as f64 / b[2];
-        vec![DisplayInfo {
+        // The captured one first; the others only say how the desktop is laid out.
+        let mut displays = vec![DisplayInfo {
             id: 1,
             width_pt: b[2],
             height_pt: b[3],
             scale,
             origin: [b[0], b[1]],
-        }]
+        }];
+        let others = self.session.others.iter().filter_map(|s| s.bounds(None));
+        displays.extend((2..).zip(others).map(|(id, b)| DisplayInfo {
+            id,
+            width_pt: b[2],
+            height_pt: b[3],
+            scale: 1.0,
+            origin: [b[0], b[1]],
+        }));
+        displays
     }
 
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
@@ -526,56 +549,48 @@ impl RemoteInput {
     }
 }
 
-impl Input for RemoteInput {
+impl Poster for RemoteInput {
     fn name(&self) -> &'static str {
         "portal-remote-desktop"
     }
 
-    fn post(
-        &mut self,
-        events: &[PlannedEvent],
-        mode: Mode,
-        target: Option<TargetBinding>,
-    ) -> Result<&'static str, String> {
-        if mode != Mode::Drive {
-            return input::ElementsOnly.post(events, mode, target);
-        }
+    fn post_op(&mut self, op: &Op) -> Result<(), String> {
         let s = &self.session;
         let handle = ObjectPath::from(&s.handle);
         let origin = s.stream.position.unwrap_or([0, 0]);
-        for op in input::ops(events)? {
-            match op {
-                Op::Motion { x, y } => s.notify(
-                    "NotifyPointerMotionAbsolute",
-                    &(
-                        &handle,
-                        Options::new(),
-                        s.stream.node,
-                        x - origin[0] as f64,
-                        y - origin[1] as f64,
-                    ),
-                )?,
-                Op::Button { button, press } => s.notify(
-                    "NotifyPointerButton",
-                    &(&handle, Options::new(), keysyms::evdev_button(button), press as u32),
-                )?,
-                Op::Scroll { x_button, count } => {
-                    let axis: u32 = if x_button >= 6 { 1 } else { 0 };
-                    let steps = if x_button == 4 || x_button == 6 {
-                        -(count as i32)
-                    } else {
-                        count as i32
-                    };
-                    s.notify("NotifyPointerAxisDiscrete", &(&handle, Options::new(), axis, steps))?
-                }
-                Op::Key { keysym, press } => s.notify(
-                    "NotifyKeyboardKeysym",
-                    &(&handle, Options::new(), keysym as i32, press as u32),
-                )?,
-                Op::Sleep { ms } => std::thread::sleep(std::time::Duration::from_millis(ms)),
+        match *op {
+            Op::Motion { x, y } => s.notify(
+                "NotifyPointerMotionAbsolute",
+                &(
+                    &handle,
+                    Options::new(),
+                    s.stream.node,
+                    x - origin[0] as f64,
+                    y - origin[1] as f64,
+                ),
+            ),
+            Op::Button { button, press } => s.notify(
+                "NotifyPointerButton",
+                &(&handle, Options::new(), keysyms::evdev_button(button), press as u32),
+            ),
+            Op::Scroll { x_button, count } => {
+                let axis: u32 = if x_button >= 6 { 1 } else { 0 };
+                let steps = if x_button == 4 || x_button == 6 {
+                    -(count as i32)
+                } else {
+                    count as i32
+                };
+                s.notify("NotifyPointerAxisDiscrete", &(&handle, Options::new(), axis, steps))
+            }
+            Op::Key { keysym, press } => s.notify(
+                "NotifyKeyboardKeysym",
+                &(&handle, Options::new(), keysym as i32, press as u32),
+            ),
+            Op::Sleep { ms } => {
+                std::thread::sleep(Duration::from_millis(ms));
+                Ok(())
             }
         }
-        Ok("hid-events")
     }
 }
 

@@ -394,3 +394,70 @@ fn a_brain_this_launch_did_not_start_is_named_unverified() {
         "{out:?}"
     );
 }
+
+/// One request of a desktop app against the real brain: its events.
+fn app_events(request: freefall_client_core::applink::Control) -> Option<Vec<serde_json::Value>> {
+    use freefall_client_core::applink::{Opened, Outcome, serve};
+    use freefall_client_core::runner::{FAKE_TARGET, parse_args};
+
+    let b = brain()?;
+    let args: Vec<String> = ["--fake", "--brain", &b.url].iter().map(|s| s.to_string()).collect();
+    let a = parse_args(&args).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(request).unwrap();
+    let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = events.clone();
+    let (backends, h) = fakes::backends(None);
+    let outcome = serve(
+        "freefall-linux/0.3",
+        &a,
+        rx,
+        move |e| log.borrow_mut().push(e),
+        None,
+        || {
+            Ok(Opened {
+                backends,
+                target: FAKE_TARGET,
+                user_events: Box::new(Vec::new),
+                opener: None,
+            })
+        },
+    );
+    drop(tx);
+    let events = events.borrow().clone();
+    assert_eq!(outcome, Outcome::Done, "{events:?}");
+    let count = |kind: &str| events.iter().filter(|e| e["event"] == kind).count();
+    assert!(count("step") >= 1 && count("say") >= 1, "{events:?}");
+    assert!(h.posted.borrow().is_empty(), "dry-run posts nothing");
+    Some(events)
+}
+
+#[test]
+fn a_desktop_app_gets_the_demo_as_steps() {
+    app_events(freefall_client_core::applink::Control::Request {
+        text: "show me a dry run".into(),
+        audio: String::new(),
+        earlier: "- the user asked: open the settings; result: done".into(),
+    });
+}
+
+#[test]
+fn a_desktop_app_can_send_a_recording_instead() {
+    // Two seconds of a tone: loud enough to count as speech, and the brain's
+    // scripted speech-to-text turns it into a word.
+    let rate = freefall_client_core::media::AUDIO_RATE;
+    let pcm: Vec<u8> = (0..rate * 2)
+        .map(|i| ((i as f32 * 0.06).sin() * 9000.0) as i16)
+        .flat_map(i16::to_le_bytes)
+        .collect();
+    let audio = data_encoding::BASE64.encode(&pcm);
+    let request = freefall_client_core::applink::Control::Request {
+        text: String::new(),
+        audio,
+        earlier: String::new(),
+    };
+    let Some(events) = app_events(request) else { return };
+    let heard: Vec<_> = events.iter().filter(|e| e["event"] == "heard").collect();
+    assert_eq!(heard.len(), 1, "{events:?}");
+    assert_eq!(heard[0]["text"], "search", "the word of scripts/fake_brain.py");
+}

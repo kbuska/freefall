@@ -3,6 +3,11 @@
 
 pub const HEADER_BYTES: usize = 13;
 
+/// Samples per second of [`MediaKind::AudioIn`].
+pub const AUDIO_RATE: u32 = 24_000;
+/// One second of PCM16 per frame: whole samples, far below any frame limit.
+pub const AUDIO_CHUNK_BYTES: usize = AUDIO_RATE as usize * 2;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum MediaKind {

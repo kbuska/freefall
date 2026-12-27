@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Freefall
+GenericName=Screen assistant
+Comment=Ask for something on your screen, with any model
+Exec=freefall-kde
+Icon=ai.freefall.app
+Terminal=false
+Categories=Qt;KDE;Utility;
+Keywords=assistant;agent;AI;screen;
+StartupNotify=true
+SingleMainWindow=true

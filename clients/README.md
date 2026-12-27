@@ -1,5 +1,7 @@
 # Freefall clients for Windows and Linux
 
+The window for KDE Plasma is in `kde/` (C++ and QML): `kde/README.md`.
+
 Rust workspace: `core` (shared, OS-neutral), `windows`, `linux`. The macOS
 client is the Swift package in `app/` (moving to `clients/macos/`). Layout,
 technology choice and first tasks: `MONOREPO.md`.
@@ -88,8 +90,8 @@ client's process id (printed at start) does the same. A stop file left from
 before a run is removed when the run starts, so it never stops a new run.
 Ctrl+C in the client's terminal also ends the run. Esc twice on X11 and the
 stop shortcut on Wayland keep working as before, next to it, and if any of
-these watchers ends, the run stops. The Linux client sends no voice, so a
-spoken stop word does not apply to it.
+these watchers ends, the run stops. The Linux client does not listen while it
+works, so a spoken stop word does not stop a run.
 
 Background mode needs at least one working stop (Esc twice, a bound stop
 shortcut, or the stop file): without any, only dry-run and guide run, and
@@ -196,6 +198,61 @@ matches, the client acts on nothing the brain sends. A brain started with a
 token serves only the Freefall that started it, so a second launch while it
 runs (a second AppImage, Start menu entry or terminal run) is refused: the
 client says another Freefall is running and to close it first, and exits 3.
+
+### For desktop apps: `freefall-linux app`
+
+`freefall-linux app [--brain URL] [--mode ...] [--fake] [--max-width N]`
+serves one request over stdin and stdout, one JSON object per line
+(`core/src/applink.rs`). It is not tied to a toolkit: the KDE app uses it,
+and any other window can. The app draws; what is captured, sent and planned
+is decided by the same code as in a terminal run.
+
+The app writes:
+
+| Line | Meaning |
+|---|---|
+| `{"type":"request","text":"..."}` | first line: what the user asked (not an argument, because other users can read a command line) |
+| `{"type":"request","audio":"..."}` | instead of text: a push to talk recording, base64 of 16-bit mono samples at 24 kHz, at most 120 s. The brain needs a speech-to-text (`freefall serve --stt`) |
+| `"earlier":"..."` in a request | optional: earlier requests and how they went, at most 2000 characters, so a follow-up ("close it") makes sense. It goes to the model as untrusted context |
+| `{"type":"prepare"}` | optional first line, when the user starts to talk: ask for consent and open the screen now, and wait for the request. Nothing of the screen is sent before it |
+| `{"type":"consent","accept":true}` | the answer to `waiting_for_consent` |
+| `{"type":"confirm","id":"...","approve":true,"allow_typing":false}` | the answer to a `confirm` event; `allow_typing` types plain text without asking for the rest of this request |
+| `{"type":"stop"}` | stop everything, like Esc twice; so does the end of stdin |
+
+The client writes:
+
+| `event` | Fields |
+|---|---|
+| `hello` | `version` (1), `client`, `mode` |
+| `session` | `brain`, `provider`, `verified`, `recipients` (who gets the screen; empty: it stays on this computer) |
+| `state` | `state`: `waiting_for_consent`, `opening_screen`, `ready` (after `prepare`), `looking`, `transcribing` (after `audio`), `thinking` |
+| `screen` | only with `--screen X,Y`: `origin`, the corner of the monitor it looks at. It is another one when the user does not share the one at X,Y |
+| `heard` | `text`: what the brain made of the recording |
+| `step` | `id`, `line` (the command, typed text included: show it, never log it), `ok`, `error` |
+| `confirm` | `id`, `summary` (the command and why it asks), `seconds` until no answer is a no, `typing` (plain text for a field nothing could read, maybe a password field) |
+| `say`, `note` | `text`: a reply for the user (Markdown), a line of the session log |
+| `draw` | only with `--draw`: something to show over the screen, never input. `shape` and its arguments as in `x-draw` of the protocol (`box`: `x`, `y`, `w`, `h`, `label`...), in pixels of `frame` (`[w, h]`), which shows the area `screen` (`[x, y, w, h]` in the desktop's points). `erase` and `clear` take drawings away |
+| `error` | `code`, `message` from the brain |
+| `summary` | `text`: what the model says it did, before `ended` with `done`; not every model says it |
+| `ended` | always last: `outcome` (`done`, `stopped`, `declined`, `timed_out`, `failed`), `message` |
+
+With several monitors, `--screen X,Y` names the one to look at by its top left
+corner in the desktop. On Wayland the user then picks which monitors to share,
+once, and each run streams one of them. `--pick-screens` asks again. Without
+`--screen`, KDE can stream all monitors as one picture.
+
+`--mode drive` clicks and types for real, and only `app` takes it: a terminal
+run cannot show a confirmation. Pass it only while the user has turned that on
+in your app, and give them a stop that works while your window is hidden. In
+drive mode `open` starts an app from the desktop's menu entries, a folder or a
+link. A full screen session reads no app's fields, so typing and Return ask
+first. On Wayland nothing reports the user's own input, so moving the mouse
+does not interrupt Freefall there as it does on X11.
+
+The screen is opened only after the yes, so on Wayland the desktop's
+screen-share dialog comes second. The yes is kept in the same
+`~/.freefall/client-consent.json` as a terminal run's. On Wayland the app
+binds its own stop shortcut; `freefall-linux stop` works as well.
 
 Dependencies are pinned exactly in `Cargo.toml` and fixed with checksums in
 `Cargo.lock`; build with `--locked`. Add one only pinned, with a reason.

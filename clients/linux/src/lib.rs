@@ -39,6 +39,8 @@ pub mod frames;
 pub mod input;
 pub mod keysyms;
 pub mod monitor;
+#[cfg(target_os = "linux")]
+pub mod open;
 pub mod pixels;
 pub mod portal;
 pub mod proc;
@@ -56,12 +58,13 @@ pub mod pw;
 #[cfg(target_os = "linux")]
 pub mod x11;
 
+use freefall_client_core::applink::{self, Opened};
 use freefall_client_core::backend::Backends;
-use freefall_client_core::consent::Gate;
+use freefall_client_core::consent::{self, Gate};
 use freefall_client_core::fakes;
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
-use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
+use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks, Screens};
 use freefall_client_core::session::UserMonitor;
 
 use crate::monitor::{ChannelMonitor, StopMethods};
@@ -164,6 +167,10 @@ pub const MAX_WIDTH_USAGE: &str = "       [--max-width N]  scale screenshots dow
 /// `freefall-linux stop`, after the flags in `--help`.
 pub const STOP_USAGE: &str = "freefall-linux stop     stop the running client on any desktop (or kill -USR1 <pid>)";
 
+/// `freefall-linux app`, after the flags in `--help`.
+pub const APP_USAGE: &str =
+    "freefall-linux app      for desktop apps: one request, as JSON lines on stdin and stdout (clients/README.md)";
+
 /// Smallest and largest `--max-width`.
 pub const MAX_WIDTH_RANGE: std::ops::RangeInclusive<u32> = 320..=7680;
 
@@ -197,7 +204,7 @@ pub fn take_max_width(args: Vec<String>) -> Result<(Vec<String>, Option<u32>), S
 
 /// Run against the brain with the real Linux backends.
 pub fn run_real(a: &Args, mut output: impl FnMut(String)) -> Result<(), String> {
-    let real = real_backends(a.mode, a.private.as_deref())?;
+    let real = real_backends(a.mode, a.private.as_deref(), true, a.screens)?;
     // Plainly, before anything acts: what stops this run, and what is missing.
     for line in real.stops.lines() {
         output(line);
@@ -227,6 +234,8 @@ pub fn main() -> i32 {
     if args.first().map(String::as_str) == Some("stop") {
         return stop_command(&args[1..], stopfile::default_path(), &mut |line| println!("{line}"));
     }
+    let app = args.first().map(String::as_str) == Some("app");
+    let args = if app { args[1..].to_vec() } else { args };
     let (args, max_width) = match take_max_width(args) {
         Ok(split) => split,
         Err(e) => {
@@ -237,17 +246,26 @@ pub fn main() -> i32 {
     if let Some(width) = max_width {
         pixels::set_frame_width(width);
     }
-    let a = match runner::parse_args(&args) {
+    let parse = if app {
+        runner::parse_app_args
+    } else {
+        runner::parse_args
+    };
+    let a = match parse(&args) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
             if e.starts_with("usage:") || e.contains("\nusage:") {
                 eprintln!("{MAX_WIDTH_USAGE}");
                 eprintln!("{STOP_USAGE}");
+                eprintln!("{APP_USAGE}");
             }
             return 2;
         }
     };
+    if app {
+        return app_command(&a);
+    }
     let print = |line: String| println!("{line}");
     // A run without --text only checks the connection: it builds no screen
     // backend at all (on Wayland that would open the screen-share dialog and
@@ -259,6 +277,47 @@ pub fn main() -> i32 {
         run_real(&a, print)
     };
     runner::exit_code(result)
+}
+
+/// `freefall-linux app`: one request for a desktop app, over stdin and stdout
+/// (`applink`). The same backends and rules as a terminal run.
+fn app_command(a: &Args) -> i32 {
+    if a.text.is_some() {
+        eprintln!("the request comes on stdin, not with --text (other users can read a command line)");
+        return 2;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || applink::read_controls(std::io::stdin().lock(), tx));
+    let out = |event: applink::Event| {
+        use std::io::Write;
+        let mut stdout = std::io::stdout().lock();
+        // An app that is gone closed stdin too, which stops the run.
+        let _ = writeln!(stdout, "{event}").and_then(|()| stdout.flush());
+    };
+    let consent = if a.fake { None } else { consent::default_path() };
+    applink::serve(CLIENT_NAME, a, rx, out, consent, || open_for_app(a)).exit_code()
+}
+
+fn open_for_app(a: &Args) -> Result<Opened, String> {
+    if a.fake {
+        return Ok(Opened {
+            backends: fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0,
+            target: FAKE_TARGET,
+            user_events: Box::new(Vec::new),
+            opener: None,
+        });
+    }
+    let real = real_backends(a.mode, a.private.as_deref(), false, a.screens)?;
+    let monitor = require_monitor(a.mode, real.monitor).map_err(|why| with_cause(why, real.monitor_error))?;
+    Ok(Opened {
+        backends: real.backends,
+        target: real.target.unwrap_or(FAKE_TARGET),
+        user_events: user_monitor(monitor),
+        #[cfg(target_os = "linux")]
+        opener: Some(Box::new(open::open)),
+        #[cfg(not(target_os = "linux"))]
+        opener: None,
+    })
 }
 
 /// `freefall-linux stop`: ask the running client to stop everything, from
@@ -289,14 +348,17 @@ pub fn stop_command(rest: &[String], path: Option<std::path::PathBuf>, output: &
 }
 
 /// The Linux backends for this session.
-pub fn real_backends(mode: Mode, private: Option<&str>) -> Result<Real, String> {
+///
+/// `stop_shortcut`: ask the Wayland desktop to bind the stop shortcut. A
+/// desktop app that shows its own Stop button has its own (`app_command`).
+pub fn real_backends(mode: Mode, private: Option<&str>, stop_shortcut: bool, screens: Screens) -> Result<Real, String> {
     #[cfg(target_os = "linux")]
     {
-        linux::build(mode, private)
+        linux::build(mode, private, stop_shortcut, screens)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (mode, private);
+        let _ = (mode, private, stop_shortcut, screens);
         Err("the real Linux backends run on Linux only; use --fake here".into())
     }
 }
@@ -333,7 +395,7 @@ mod linux {
             .collect()
     }
 
-    pub fn build(mode: Mode, private: Option<&str>) -> Result<Real, String> {
+    pub fn build(mode: Mode, private: Option<&str>, stop_shortcut: bool, screens: Screens) -> Result<Real, String> {
         let server = display::detect(&|k| std::env::var(k).ok());
         let probe = ProcProbe;
         let (keys_monitor, tx) = ChannelMonitor::new();
@@ -362,7 +424,7 @@ mod linux {
                 };
                 let capture = x11::X11Capture::new(x, target)?;
                 let input: Box<dyn Input> = if mode == Mode::Drive {
-                    Box::new(x11::XTestInput::new(x11::X11::connect()?)?)
+                    Box::new(input::Tracked::new(x11::XTestInput::new(x11::X11::connect()?)?))
                 } else {
                     Box::new(input::ElementsOnly)
                 };
@@ -397,7 +459,7 @@ mod linux {
                 };
                 // The window token is kept per --private name (`restore`).
                 let window_for = private.filter(|_| target.is_some());
-                let mut session = portal_dbus::Portal::connect()?.start(window_for, mode == Mode::Drive)?;
+                let mut session = portal_dbus::Portal::connect()?.start(window_for, mode == Mode::Drive, screens)?;
                 let frames = frame_source(
                     session.fd.take().ok_or("no PipeWire remote")?,
                     &session.stream,
@@ -406,14 +468,19 @@ mod linux {
                 let session = std::rc::Rc::new(session);
                 let capture = portal_dbus::PortalCapture::new(session.clone(), frames, target)?;
                 let input: Box<dyn Input> = if mode == Mode::Drive {
-                    Box::new(portal_dbus::RemoteInput::new(session))
+                    Box::new(input::Tracked::new(portal_dbus::RemoteInput::new(session)))
                 } else {
                     Box::new(input::ElementsOnly)
                 };
                 // The stop shortcut where the compositor binds one; the stop
                 // file and SIGUSR1 everywhere (GNOME without an app id or
                 // before 48, Hyprland). With neither, acting modes are refused.
-                match portal_dbus::start_shortcut_monitor(tx) {
+                let shortcut = if stop_shortcut {
+                    portal_dbus::start_shortcut_monitor(tx)
+                } else {
+                    Err("the app that started this client has its own".into())
+                };
+                match shortcut {
                     Ok(keys) => {
                         stops.shortcut = Some(keys);
                         monitors.push(keys_monitor);
@@ -570,7 +637,12 @@ mod tests {
         assert_eq!(events.len(), 2, "a stop reaches the session as Esc twice");
         assert!(poll().is_empty());
         #[cfg(not(target_os = "linux"))]
-        assert!(real_backends(Mode::DryRun, None).err().unwrap().contains("Linux only"));
+        assert!(
+            real_backends(Mode::DryRun, None, true, Screens::default())
+                .err()
+                .unwrap()
+                .contains("Linux only")
+        );
     }
 
     use freefall_client_core::Client;

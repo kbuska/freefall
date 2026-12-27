@@ -21,6 +21,8 @@ use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
 use crate::typed::without_typed_text;
+use freefall_lines::commands::{Parsed, parse_line};
+use freefall_lines::draw;
 
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
@@ -40,6 +42,13 @@ pub struct ClientConfig {
     /// Black out password manager windows in every frame (on by default;
     /// `--show-password-managers` turns it off).
     pub hide_password_managers: bool,
+    /// The binary sets an [`Opener`] once the session runs: said to the brain
+    /// as the capability `open`.
+    pub can_open: bool,
+    /// The binary sets a [`Drawer`] once the session runs: said to the brain as
+    /// the capabilities `draw` and `draw.visible` (no desktop here leaves the
+    /// drawings out of the screenshots).
+    pub can_draw: bool,
 }
 
 impl ClientConfig {
@@ -53,9 +62,14 @@ impl ClientConfig {
             platform: platform_of(client_name).map(str::to_string),
             owner_token: None,
             hide_password_managers: true,
+            can_open: false,
+            can_draw: false,
         }
     }
 }
+
+/// The most `memory.set` takes (the protocol's MemorySet).
+const MEMORY_CHARS: usize = 2000;
 
 /// `start` with an owner token, when the brain did not prove it holds it.
 pub const NOT_OURS: &str = "brain not verified: the program at the brain's address did not prove it is the brain \
@@ -90,6 +104,19 @@ fn another_freefall(error: String) -> String {
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
+/// Opens an app, a folder or a link by the name in an `open` line. Returns
+/// what the brain reads in `observed` (`open`, `opened_app`), or an error
+/// such as `open_not_found`.
+pub type Opener = Box<dyn FnMut(&str) -> Result<Value, String>>;
+
+/// Shows a drawing or the written answer: `shape` (the verb) and the line's
+/// arguments, with `frame` (the size its pixels count in) and `screen` (the
+/// area that frame shows, in global points).
+pub type Drawer = Box<dyn FnMut(Value)>;
+
+/// Drawings that stay until they are erased, at most (`x-draw`, limits).
+const MAX_KEPT: usize = 8;
+
 /// A key name as the planner reads it: Return or Space, under any alias.
 fn submit_key(key: &str) -> Option<&'static str> {
     match key {
@@ -97,6 +124,12 @@ fn submit_key(key: &str) -> Option<&'static str> {
         "space" | "spacebar" => Some("space"),
         _ => None,
     }
+}
+
+/// Typed text that stays in the field it starts in: no line break, Tab or
+/// other control character.
+pub fn plain_typing(line: &Line) -> bool {
+    matches!(line, Line::Type { text } if !text.chars().any(char::is_control))
 }
 
 /// Lines whose keys go into the focused field: typing, Return with any
@@ -192,6 +225,17 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    /// None: this client opens nothing.
+    opener: Option<Opener>,
+    drawer: Option<Drawer>,
+    /// The kept drawings on screen, by their id when they have one.
+    kept: Vec<Option<String>>,
+    /// The confirmation the user has not answered yet (`ConfirmPolicy::Ask`).
+    asking: Option<ConfirmRequest>,
+    /// The user allowed typing for this session although nothing can tell
+    /// whether the field with the focus is a password field (a full screen
+    /// session). Plain text only: Return and Tab still ask.
+    pub typing_allowed: bool,
     /// The last pixel click this client posted, with the frame it was in:
     /// a password field under it has focus for the `type` after it.
     clicked: Option<((i64, i64), Mapping)>,
@@ -229,6 +273,11 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            opener: None,
+            drawer: None,
+            kept: Vec::new(),
+            asking: None,
+            typing_allowed: false,
             clicked: None,
             secure_focus: false,
             log: Vec::new(),
@@ -257,6 +306,11 @@ impl<T: Transport> Client<T> {
         self.cfg.scope.binding()
     }
 
+    /// Where the captured display is in the desktop, in points.
+    pub fn display_origin(&self) -> Option<[f64; 2]> {
+        self.b.capture.displays().first().map(|d| d.origin)
+    }
+
     /// Send `session.create` and wait for `session.created`.
     pub fn start(&mut self, timeout: Duration) -> Result<SessionCreated, String> {
         let mut modes = vec![Mode::DryRun];
@@ -270,6 +324,12 @@ impl<T: Transport> Client<T> {
         let mut capabilities = vec![CAPABILITIES[0].to_string()];
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
+        }
+        if self.cfg.can_open {
+            capabilities.push(CAPABILITIES[2].to_string());
+        }
+        if self.cfg.can_draw {
+            capabilities.extend(CAPABILITIES[3..].iter().map(|c| c.to_string()));
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -341,8 +401,24 @@ impl<T: Transport> Client<T> {
         Err(format!("{NOT_OURS} (no session.created from the brain)"))
     }
 
+    /// What the user did before, as context for the next request.
+    pub fn send_memory(&mut self, text: &str) -> Result<(), String> {
+        let text: String = text.chars().take(MEMORY_CHARS).collect();
+        self.send(ev::MEMORY_SET, &json!({ "text": text }))
+    }
+
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// Send a finished push to talk recording (PCM16 mono, [`media::AUDIO_RATE`]).
+    /// The brain transcribes it and starts the task it asks for.
+    pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        for (seq, chunk) in (1..).zip(pcm.chunks(media::AUDIO_CHUNK_BYTES)) {
+            self.t
+                .send_binary(media::encode(MediaKind::AudioIn, self.now(), seq, chunk))?;
+        }
+        self.send(ev::INPUT_AUDIO_END, &json!({}))
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
@@ -477,6 +553,7 @@ impl<T: Transport> Client<T> {
                     // nothing stays held; the brain forgets its holds here too.
                     self.queue.clear();
                     self.wake = None;
+                    self.asking = None;
                     self.release_input();
                 }
                 self.labels.push(l.label.clone());
@@ -488,6 +565,10 @@ impl<T: Transport> Client<T> {
             BrainEvent::Commands(c) => {
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
+            }
+            BrainEvent::ConfirmRequest(r) if self.cfg.confirm == ConfirmPolicy::Ask && !self.stopped => {
+                self.answer_confirm(false)?; // one question at a time
+                self.asking = Some(r.clone());
             }
             BrainEvent::ConfirmRequest(r) => {
                 let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
@@ -528,6 +609,23 @@ impl<T: Transport> Client<T> {
             BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
         }
         Ok(())
+    }
+
+    /// The confirmation waiting for the user, if any.
+    pub fn asking(&self) -> Option<&ConfirmRequest> {
+        self.asking.as_ref()
+    }
+
+    /// The user's answer to `asking`. Nothing to answer: nothing is sent.
+    pub fn answer_confirm(&mut self, approved: bool) -> Result<(), String> {
+        let Some(r) = self.asking.take() else { return Ok(()) };
+        self.send(
+            ev::CONFIRM_REPLY,
+            &ConfirmReply {
+                confirm_id: r.confirm_id,
+                approved: approved && !self.stopped,
+            },
+        )
     }
 
     /// Run queued commands up to a `wait` that is not over, and send their
@@ -589,6 +687,11 @@ impl<T: Transport> Client<T> {
         if self.stopped {
             return Err("bad_command: stopped by the user".into());
         }
+        if self.drawer.is_some()
+            && let Some(drawn) = self.draw(c)
+        {
+            return drawn;
+        }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
@@ -629,7 +732,8 @@ impl<T: Transport> Client<T> {
         // lands in a field this read never saw, so it needs one whatever the
         // focus (found in review).
         if c.confirmed != Some(true)
-            && (leaves_field_then_types(&line) || (into_focused_field(&line) && self.types_into_secure()))
+            && (leaves_field_then_types(&line)
+                || (into_focused_field(&line) && !self.may_type_unread(&line) && self.types_into_secure()))
         {
             return Err(privacy::SECURE_FIELD.into());
         }
@@ -670,13 +774,19 @@ impl<T: Transport> Client<T> {
         })
     }
 
+    /// Without a target nothing is read, so every field counts as a password
+    /// field; the user may allow plain typing for the session instead.
+    fn may_type_unread(&self, line: &Line) -> bool {
+        self.typing_allowed && self.binding().is_none() && plain_typing(line)
+    }
+
     /// Whether keys would land in a password field of the bound target: the
     /// last element line focused one, it has keyboard focus, or the last
     /// click landed in one. Reads roles, frames and focus only (no value).
     /// Fails closed: a read that fails (a timeout, a dead bus) or no frame
     /// to read it for counts as a password field. Without a target nothing
-    /// is read (no other app's tree): Background needs a target, and this
-    /// client refuses Drive, so it counts as one too.
+    /// is read (no other app's tree), so it counts as one too (full screen
+    /// Drive; `may_type_unread` is the user's way past that).
     fn types_into_secure(&mut self) -> bool {
         if self.secure_focus {
             return true;
@@ -732,6 +842,65 @@ impl<T: Transport> Client<T> {
         self.monitor = Some(monitor);
     }
 
+    /// What `open` lines use in Background and Drive mode.
+    pub fn set_opener(&mut self, opener: Opener) {
+        self.opener = Some(opener);
+    }
+
+    /// What shows drawings and written answers.
+    pub fn set_drawer(&mut self, drawer: Drawer) {
+        self.drawer = Some(drawer);
+    }
+
+    /// A drawing, `point` or `answer`: shown to the user, no input. None for any
+    /// other line.
+    // TODO(draw): nothing reads where a password field is in a full screen
+    // session, so `draw_secure_field` is never the answer here.
+    fn draw(&mut self, c: &WireCommand) -> Option<Result<Value, String>> {
+        let seq = c.frame_seq.or(c.seq);
+        let mapping = self.frames.iter().find(|(s, _)| Some(*s) == seq).map(|(_, m)| *m);
+        let size = |i: usize| mapping.map(|m| i64::from(m.frame[i]));
+        let word = c.line.trim_start().split(|ch: char| !ch.is_ascii_alphabetic()).next()?;
+        let draws = |verb: &str| draw::is_draw_verb(verb) || verb == "point";
+        if !draws(&draw::alias(&word.to_ascii_lowercase())) {
+            return None;
+        }
+        let mut cmd = match parse_line(&c.line, size(0), size(1), 0, None, false)? {
+            Parsed::Command(cmd) if draws(&cmd.verb) => cmd,
+            Parsed::Command(_) => return None,
+            Parsed::Rejected(r) => return Some(Err(format!("bad_command: {}", r.reason))),
+        };
+        let placed = cmd.args.keys().any(|k| matches!(k.as_str(), "x" | "x1" | "pts"));
+        if cmd.verb == "point" && !placed {
+            return None;
+        }
+        let id = cmd.args.get("id").and_then(Value::as_str).map(str::to_string);
+        if id.is_some() {
+            self.kept.retain(|k| *k != id); // drawn again or erased
+        }
+        if cmd.verb == "clear" {
+            self.kept.clear();
+        }
+        if cmd.args.get("keep").is_some_and(|k| *k == json!(true)) {
+            if self.kept.len() >= MAX_KEPT {
+                return Some(Err("draw_limit".into()));
+            }
+            self.kept.push(id);
+        }
+        if placed {
+            let Some(m) = mapping else {
+                return Some(Err("no_frame_mapping".into()));
+            };
+            cmd.args.insert("frame".into(), json!(m.frame));
+            cmd.args.insert("screen".into(), json!(m.region));
+        }
+        cmd.args.insert("shape".into(), json!(cmd.verb));
+        if let Some(show) = &mut self.drawer {
+            show(Value::Object(cmd.args));
+        }
+        Some(Ok(json!({ "via": "overlay" })))
+    }
+
     /// Feed everything the user did since the last poll to the session.
     /// Returns the strongest decision (KillAll over Interrupt over Ignore).
     pub fn poll_user(&mut self) -> Result<Decision, String> {
@@ -751,9 +920,9 @@ impl<T: Transport> Client<T> {
     }
 
     /// `open "name"`: no input events. A session with a target app opens only
-    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
-    /// have no launcher yet, so acting says so instead of acknowledging it.
-    fn open(&self, name: &str) -> Result<Value, String> {
+    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; a client with
+    /// no launcher says so instead of acknowledging it.
+    fn open(&mut self, name: &str) -> Result<Value, String> {
         let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
         if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
             && app(name) != app(target)
@@ -763,7 +932,10 @@ impl<T: Transport> Client<T> {
         if self.cfg.mode == Mode::DryRun {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
         }
-        Err("bad_command: this client cannot open apps or folders yet".into())
+        match &mut self.opener {
+            Some(open) => open(name),
+            None => Err("bad_command: this client cannot open apps or folders yet".into()),
+        }
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
@@ -883,6 +1055,9 @@ impl<T: Transport> Client<T> {
         };
         let released = self.release_input();
         self.wake = None;
+        if self.stopped {
+            self.answer_confirm(false)?;
+        }
         let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
         let at = self.now();
         self.finished.extend(cmd_ids.iter().map(|id| CommandResult {
