@@ -58,13 +58,14 @@ private Q_SLOTS:
         options.program = script(dir,
                                  "echo '{\"event\":\"heard\",\"text\":\"my secret\"}'\n"
                                  "echo '{\"event\":\"step\",\"line\":\"type \\\"my secret\\\"\",\"ok\":true}'\n"
+                                 "echo '{\"event\":\"error\",\"message\":\"“my secret” did not run: no app\"}'\n"
                                  "echo '{\"event\":\"ended\",\"outcome\":\"failed\",\"message\":\"no answer\"}'\n");
         run.start(options, u"my secret"_s);
         QTRY_COMPARE(ended.count(), 1);
         QFile file(AppLog::path());
         QVERIFY(file.open(QIODevice::ReadOnly));
         const QByteArray log = file.readAll();
-        for (const char *line : {"engine: Traceback: no model", "engine: ended by itself, code 3", "request: heard 9 characters", "request: step type: ok", "request: ended: failed no answer"}) {
+        for (const char *line : {"engine: Traceback: no model", "engine: ended by itself, code 3", "request: heard 9 characters", "request: step type: ok", "request: error: “…” did not run: no app", "request: ended: failed no answer"}) {
             QVERIFY2(log.contains(line), log.constData());
         }
         QVERIFY(!log.contains("secret") && !log.contains("made-up"));
