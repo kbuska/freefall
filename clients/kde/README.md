@@ -128,7 +128,7 @@ brings that question back.
 
 When something goes wrong, `~/.local/state/freefall/freefall-kde.log` says what
 the engine printed and how each request went. It stays on your computer, and
-has no keys, pictures or recordings.
+has no keys, pictures, recordings or words you said.
 
 To remove it: `make kde-uninstall`. Settings and the saved key stay.
 
