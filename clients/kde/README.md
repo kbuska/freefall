@@ -32,6 +32,8 @@ While it is on:
   asking when the app says that the field with the focus is an ordinary text
   field. It asks when that is a password field or the app doesn't say; **Allow
   Typing for This Request** then covers plain text until the request ends.
+  Firefox says so only when it was opened after Freefall first clicked or
+  typed; Chrome and Chromium don't, so there it asks.
 - `open` starts apps from the application launcher, folders and web links.
 - On Wayland, using your own mouse does not interrupt it. Use the stop key.
 
