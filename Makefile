@@ -188,6 +188,10 @@ kde: kde-brain
 
 kde-install: kde
 	cmake --install $(KDE_BUILD)
+	@# A closed window stays in the tray, and opening Freefall again only shows
+	@# that old one.
+	@busctl --user --auto-start=no call run.freefall.freefall-kde /MainApplication org.qtproject.Qt.QCoreApplication quit \
+		>/dev/null 2>&1 && echo "Closed the Freefall that was running." || true
 	@echo "Installed. Open Freefall from the application launcher, or run $(KDE_PREFIX)/bin/freefall-kde"
 
 test-kde:

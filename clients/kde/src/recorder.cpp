@@ -1,5 +1,7 @@
 #include "recorder.h"
 
+#include "applog.h"
+
 #include <KLocalizedString>
 #include <QAudioDevice>
 #include <QAudioFormat>
@@ -43,6 +45,7 @@ QString Recorder::start()
     if (!device.isFormatSupported(format)) {
         return i18n("Freefall can't record from %1. Pick another microphone in System Settings > Sound.", device.description());
     }
+    AppLog::write("microphone", QStringLiteral("open: ") + device.description());
     m_source = std::make_unique<QAudioSource>(device, format);
     // Room for what arrives while the window hides and the client starts: a
     // full buffer throws the user's first words away.
@@ -75,6 +78,7 @@ QByteArray Recorder::stop()
         read();
     }
     m_missedMs = std::max<qint64>(0, m_started.elapsed() - m_pcm.size() * 1000 / (qsizetype(rate) * qsizetype(sizeof(qint16))));
+    AppLog::write("microphone", QStringLiteral("recorded %1 ms, missed %2 ms, %3").arg(m_pcm.size() * 1000 / (qsizetype(rate) * qsizetype(sizeof(qint16)))).arg(m_missedMs).arg(m_hasSound ? QStringLiteral("with sound") : QStringLiteral("silent")));
     close();
     return std::exchange(m_pcm, {});
 }

@@ -1,4 +1,5 @@
 #include "app.h"
+#include "applog.h"
 #include "drawingitem.h"
 
 #include <KAboutData>
@@ -202,12 +203,12 @@ int main(int argc, char **argv)
     tray.setCategory(KStatusNotifierItem::ApplicationStatus);
     tray.setStatus(KStatusNotifierItem::Active);
     tray.setStandardActionsEnabled(false);
-    QMenu menu;
-    menu.addAction(&open);
-    menu.addAction(&stop);
-    menu.addSeparator();
-    menu.addAction(QIcon::fromTheme(u"application-exit"_s), i18n("Quit"), &qt, &QApplication::quit);
-    tray.setContextMenu(&menu);
+    auto *menu = new QMenu; // the tray deletes it
+    menu->addAction(&open);
+    menu->addAction(&stop);
+    menu->addSeparator();
+    menu->addAction(QIcon::fromTheme(u"application-exit"_s), i18n("Quit"), &qt, &QApplication::quit);
+    tray.setContextMenu(menu);
     QObject::connect(&tray, &KStatusNotifierItem::activateRequested, window, [window] {
         if (window->isVisible() && window->isActive()) {
             window->hide();
@@ -229,7 +230,8 @@ int main(int argc, char **argv)
     QObject::connect(&service, &KDBusService::activateRequested, window, [window] {
         show(window);
     });
+    AppLog::write("app", QStringLiteral("start"));
     const int code = QApplication::exec();
-    tray.setContextMenu(nullptr);
+    AppLog::write("app", QStringLiteral("quit"));
     return code;
 }

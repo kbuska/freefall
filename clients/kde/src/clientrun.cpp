@@ -181,13 +181,16 @@ void ClientRun::handle(const QJsonObject &event)
     } else if (kind == QLatin1String("confirm")) {
         Q_EMIT confirmNeeded(text("id"), text("summary"), event.value(QLatin1String("typing")).toBool());
     } else if (kind == QLatin1String("say")) {
+        AppLog::write("request", QStringLiteral("answer, %1 characters").arg(text("text").size()));
         Q_EMIT said(text("text"));
     } else if (kind == QLatin1String("note")) {
+        AppLog::write("request", QStringLiteral("note: ") + text("text"));
         Q_EMIT note(text("text"));
     } else if (kind == QLatin1String("error")) {
         AppLog::write("request", QStringLiteral("error: ") + text("message"));
         Q_EMIT errorReported(text("message"));
     } else if (kind == QLatin1String("draw")) {
+        AppLog::write("request", QStringLiteral("drawing"));
         Q_EMIT drawn(event.toVariantMap());
     } else if (kind == QLatin1String("summary")) {
         Q_EMIT summarized(text("text"));
