@@ -34,15 +34,24 @@ THREADS = 4  # more is slower for Parakeet on the machines measured
 CHUNK = 1 << 20
 
 
+# What sets up a source install again: the KDE app on Linux, or the Mac app.
+# The first makes a .venv with the right Python by itself (Makefile, kde-brain).
+SETUP = "make kde-install" if sys.platform == "linux" else "make app"
+
 UNSUPPORTED = (
     "On-device speech needs Python 3.12 or 3.13; Freefall runs on "
-    f"{sys.version_info[0]}.{sys.version_info[1]} here. Install Python 3.13, delete the .venv folder in the Freefall folder, then run: make app"
+    f"{sys.version_info[0]}.{sys.version_info[1]} here. "
+    + (
+        f"Quit Freefall, then run in the Freefall folder: {SETUP}"
+        if sys.platform == "linux"
+        else f"Install Python 3.13, delete the .venv folder in the Freefall folder, then run: {SETUP}"
+    )
 )
 
 
 NO_RUNTIME = (
     "On-device speech is not part of this brain (the local-stt extra). Freefall.dmg includes it; "
-    "for a source install with Python 3.12 or 3.13, run in the Freefall folder: make app"
+    f"for a source install with Python 3.12 or 3.13, run in the Freefall folder: {SETUP}"
 )
 
 

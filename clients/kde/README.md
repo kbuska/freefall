@@ -89,6 +89,11 @@ client in this folder, so keep the folder where it is (or run `make
 kde-install` again after moving it). It needs Qt 6.6 and KDE Frameworks 6.8
 or later.
 
+The brain runs on Python 3.12 or 3.13 in the `.venv` folder, because Whisper on
+this computer has no engine for newer versions. If Fedora's own Python is
+newer, `make kde-install` lets uv download the right one, and it makes an older
+`.venv` again when its version does not fit.
+
 To remove it: `xargs rm < clients/kde/build/install_manifest.txt`.
 
 ## First run

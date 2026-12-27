@@ -173,7 +173,12 @@ KDE_PREFIX ?= $(HOME)/.local
 
 kde-brain:
 	@command -v uv >/dev/null 2>&1 || { echo "uv is missing: see clients/kde/README.md"; exit 1; }
-	@[ -x $(PY) ] || uv venv --quiet --python ">=3.12,<3.14" .venv
+	@# Whisper on this computer has no engine for other versions (pyproject.toml,
+	@# local-stt), so a .venv on one is made again. A distribution can set
+	@# its uv not to download a Python, so this allows it here.
+	@$(PY) -c 'import sys; sys.exit(not (3, 12) <= sys.version_info[:2] < (3, 14))' 2>/dev/null || \
+		{ echo "Setting up .venv with Python 3.12 or 3.13"; \
+		UV_PYTHON_DOWNLOADS=automatic uv venv --quiet --clear --python ">=3.12,<3.14" .venv; }
 	uv pip install --quiet --python $(PY) -e '.[local-stt]'
 
 kde: kde-brain
