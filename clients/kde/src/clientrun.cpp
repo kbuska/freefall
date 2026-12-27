@@ -6,6 +6,7 @@
 #include <KLocalizedString>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QRegularExpression>
 #include <QTimer>
 
 namespace
@@ -13,6 +14,13 @@ namespace
 constexpr int protocolVersion = 1; // applink::VERSION
 constexpr int runSeconds = 1200; // a slow local model; the user has Stop
 constexpr int stopGraceMs = 1500;
+
+/// For the log: errors quote the request, and the log must not hold it.
+QString withoutQuotes(QString text)
+{
+    static const QRegularExpression quoted(QStringLiteral("“[^”]*”?|\"[^\"]*\"?"));
+    return text.replace(quoted, QStringLiteral("“…”"));
+}
 }
 
 ClientRun::ClientRun(QObject *parent)
@@ -198,10 +206,10 @@ void ClientRun::handle(const QJsonObject &event)
         AppLog::write("request", QStringLiteral("answer, %1 characters").arg(text("text").size()));
         Q_EMIT said(text("text"));
     } else if (kind == QLatin1String("note")) {
-        AppLog::write("request", QStringLiteral("note: ") + text("text"));
+        AppLog::write("request", QStringLiteral("note: ") + withoutQuotes(text("text")));
         Q_EMIT note(text("text"));
     } else if (kind == QLatin1String("error")) {
-        AppLog::write("request", QStringLiteral("error: ") + text("message"));
+        AppLog::write("request", QStringLiteral("error: ") + withoutQuotes(text("message")));
         Q_EMIT errorReported(text("message"));
     } else if (kind == QLatin1String("draw")) {
         AppLog::write("request", QStringLiteral("drawing"));
@@ -233,6 +241,6 @@ void ClientRun::finish(const QString &outcome, const QString &message)
         old->closeWriteChannel();
         QTimer::singleShot(stopGraceMs, old, &QProcess::kill);
     }
-    AppLog::write("request", QStringLiteral("ended: %1 %2").arg(outcome, message).trimmed());
+    AppLog::write("request", QStringLiteral("ended: %1 %2").arg(outcome, withoutQuotes(message)).trimmed());
     Q_EMIT ended(outcome, message);
 }

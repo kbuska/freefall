@@ -1096,7 +1096,8 @@ void App::runEnded(const QString &outcome, const QString &message)
     auto kind = Messages::Note;
     if (outcome == QLatin1String("done")) {
         if (m_planned && !m_runActs) {
-            text = i18n("That's the plan. Nothing was clicked or typed.");
+            text = canAct() ? i18n("That's only the plan: nothing was opened, clicked or typed, because “Click and type for me” is off.")
+                            : i18n("That's only the plan: nothing was opened, clicked or typed.");
         } else if (m_planned) {
             text = m_summary.isEmpty() || !m_replies.isEmpty() ? i18n("Done.") : m_summary;
         } else if (m_drew && m_replies.isEmpty()) {
