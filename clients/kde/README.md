@@ -55,10 +55,19 @@ Pick one in the settings under **Voice**:
   waits while the model loads.
 
 The microphone is open only while you hold the key or the button, for at most
-two minutes, and a sign with a level bar is above all windows for that long.
+two minutes, or in hands-free listening, and a sign with a level bar is above all windows for that long.
 Start talking when it says **Listening**: before that, the microphone is still
 turning on. While you talk, Freefall already connects and opens the screen, but
 sends nothing of it before you let go.
+
+**Hands-free:** tap the key or the button instead of holding it, and Freefall
+keeps listening. Say what you want and pause for a second: it does that, then
+listens for the next one. Tap again, press the stop key or say "stop listening"
+to end it. It also ends after three minutes without talk. It can't tell your
+voice from others, or from a video, so think of that when **Click and type for
+me** is on. With Whisper through OpenRouter, everything it takes for talk goes
+there.
+
 Recordings are never written to disk. The stop key throws one away. What
 Freefall heard appears in the window as your request; with **Click and type for
 me** on, it acts on it at once.

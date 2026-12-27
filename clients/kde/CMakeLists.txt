@@ -39,6 +39,7 @@ add_library(freefallkde STATIC
     src/messages.cpp
     src/modellist.cpp
     src/recorder.cpp
+    src/speechgate.cpp
     src/speechmodel.cpp
     src/steps.cpp
 )

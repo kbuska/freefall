@@ -6,6 +6,7 @@
 #include "messages.h"
 #include "modellist.h"
 #include "recorder.h"
+#include "speechgate.h"
 #include "speechmodel.h"
 #include "steps.h"
 
@@ -367,6 +368,38 @@ private Q_SLOTS:
         QTRY_COMPARE(all.rowCount(), 1); // the kept one
         all.expire(0);
         QTRY_COMPARE(all.rowCount(), 0);
+    }
+
+    void theGateHearsTalkOverTheNoiseOfTheRoom()
+    {
+        // `ms` of noise with this peak, 24 kHz.
+        const auto sound = [](int ms, int peak) {
+            QList<qint16> samples(ms * 24);
+            quint32 seed = 7;
+            for (qint16 &sample : samples) {
+                seed = seed * 1664525 + 1013904223;
+                sample = qint16(int(seed >> 16) % (2 * peak + 1) - peak);
+            }
+            return QByteArray(reinterpret_cast<const char *>(samples.constData()), samples.size() * 2);
+        };
+        for (const int room : {0, 60, 600}) {
+            SpeechGate gate(24000);
+            const int voice = 6000;
+            QCOMPARE(gate.feed(QByteArray(48000, '\0')), SpeechGate::Nothing); // waking up
+            QCOMPARE(gate.feed(sound(2000, 60 + room)), SpeechGate::Nothing);
+            QCOMPARE(gate.feed(sound(80, voice)), SpeechGate::Nothing); // a knock
+            QCOMPARE(gate.feed(sound(1000, 60 + room)), SpeechGate::Nothing);
+            QCOMPARE(gate.feed(sound(500, voice)), SpeechGate::Started);
+            QCOMPARE(gate.feed(sound(700, 60 + room)), SpeechGate::Nothing); // a breath
+            QCOMPARE(gate.feed(sound(500, voice)), SpeechGate::Nothing);
+            QCOMPARE(gate.feed(sound(1400, 60 + room)), SpeechGate::Ended);
+            QVERIFY(!gate.talking());
+        }
+        // A fan that comes on does not stay talk for ever.
+        SpeechGate gate(24000);
+        gate.feed(sound(2000, 30));
+        QCOMPARE(gate.feed(sound(1000, 300)), SpeechGate::Started);
+        QCOMPARE(gate.feed(sound(30000, 300)), SpeechGate::Ended);
     }
 
     void answersLoadNothing()

@@ -166,16 +166,16 @@ Kirigami.ApplicationWindow {
 
                     visible: !root.app.busy || root.app.listening
                     icon.name: "audio-input-microphone"
-                    text: i18n("Hold to talk")
+                    text: root.app.handsFree ? i18n("Stop listening") : i18n("Hold to talk")
                     display: Controls.AbstractButton.IconOnly
-                    highlighted: root.app.listening
+                    highlighted: root.app.listening || root.app.handsFree
                     // The field gets the focus back when the window does;
                     // Space on this button works like the mouse.
                     onPressed: root.app.startTalking(true)
                     onReleased: root.app.stopTalking()
                     onCanceled: root.app.stopTalking()
                     Controls.ToolTip.text: root.app.talkShortcut.length > 0
-                        ? i18nc("%1 is a key combination", "Hold and talk, or hold %1 anywhere", root.app.talkShortcut)
+                        ? i18nc("%1 is a key combination", "Hold and talk, or hold %1 anywhere. A short tap keeps listening.", root.app.talkShortcut)
                         : text
                     Controls.ToolTip.visible: hovered && !pressed
                     Controls.ToolTip.delay: Kirigami.Units.toolTipDelay

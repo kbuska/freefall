@@ -14,6 +14,7 @@
 #include <QObject>
 #include <QPoint>
 #include <QStringList>
+#include <QTimer>
 
 #include <functional>
 #include <optional>
@@ -49,6 +50,10 @@ class App : public QObject
     /// The microphone is open.
     Q_PROPERTY(bool listening READ listening NOTIFY listeningChanged)
     /// It delivers sound: what the user says now is recorded.
+    /// Hands-free: it listens for the next request after each one.
+    Q_PROPERTY(bool handsFree READ handsFree NOTIFY listeningChanged)
+    /// The microphone is open and nobody talks yet.
+    Q_PROPERTY(bool waiting READ waiting NOTIFY signChanged)
     Q_PROPERTY(bool hearing READ hearing NOTIFY signChanged)
     Q_PROPERTY(qreal level READ level NOTIFY levelChanged)
     /// What the sign above all windows says; empty: no sign.
@@ -102,6 +107,8 @@ public:
     QString talkShortcut() const;
     void setTalkShortcut(const QString &keys);
     bool listening() const;
+    bool handsFree() const;
+    bool waiting() const;
     bool hearing() const;
     qreal level() const;
     QString signText() const;
@@ -129,7 +136,8 @@ public:
     QStringList recipients() const;
 
     Q_INVOKABLE void send(const QString &request);
-    /// Push to talk: the microphone is open from one to the other.
+    /// Push to talk: the microphone is open from one to the other. A short
+    /// tap turns hands-free listening on, and the next one off.
     /// `fromWindow`: with the button in the window, which has to stay then.
     Q_INVOKABLE void startTalking(bool fromWindow = false);
     Q_INVOKABLE void stopTalking();
@@ -175,6 +183,14 @@ private:
     /// Get the key and the engine for the request that begins or is spoken now.
     void getReady();
     void finishTalking();
+    /// Whether spoken requests can work; tells the user what is missing.
+    bool voiceReady();
+    void talkingStarted();
+    void setHandsFree(bool on);
+    /// Hands-free, and nothing else going on: open the microphone.
+    void waitForTalk();
+    void quietForLong();
+    void endRequest();
     bool looks() const;
     void closeMicrophone();
     void clientState(const QString &state);
@@ -206,6 +222,10 @@ private:
     QString m_voiceModel;
     QString m_language;
     QString m_talkShortcut;
+    bool m_handsFree = false;
+    QTimer m_quiet; ///< hands-free ends by itself when nobody talks
+    QElapsedTimer m_held; ///< since the talk key went down
+    qint64 m_heldMs = 0;
     int m_releases = 0; ///< tells a release of the talk key from one that did not last
     int m_requests = 0; ///< tells a request from the one before it
     QString m_request; ///< waiting for the key or the engine
