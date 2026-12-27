@@ -113,7 +113,7 @@ void Engine::ensure(const Choice &choice)
 void Engine::start()
 {
     if (!QFileInfo(m_program).isExecutable()) {
-        fail(i18n("Freefall's engine is not at %1. Run “make kde” in the Freefall folder.", m_program));
+        fail(i18n("Freefall's engine is not at %1. Install Freefall again.", m_program));
         return;
     }
     m_port = freePort();

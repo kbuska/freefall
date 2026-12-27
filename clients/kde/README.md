@@ -115,6 +115,12 @@ language, Whisper guesses one for every recording and is often wrong for a
 short one. If words go missing, hover over the last line of a request: it says
 how much the microphone missed and how long each part took.
 
+## Install on Fedora KDE
+
+With the package, `sudo dnf install ./freefall-kde-*.x86_64.rpm` is all.
+[packaging/fedora](../../packaging/fedora/README.md) says how to build one, and
+how to move to it from an install from source.
+
 ## Install from source on Fedora KDE
 
 ```bash
@@ -145,7 +151,7 @@ When something goes wrong, `~/.local/state/freefall/freefall-kde.log` says what
 the engine printed and how each request went. It stays on your computer, and
 has no keys, pictures, recordings or words you said.
 
-To remove it: `xargs rm < clients/kde/build/install_manifest.txt`.
+To remove it: `make kde-uninstall`. Settings and the saved key stay.
 
 ## First run
 

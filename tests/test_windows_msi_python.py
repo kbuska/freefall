@@ -140,6 +140,15 @@ def test_the_windows_lock_matches_the_pins_with_pywin32_and_without_mac_packages
     dmg.check_target_lock("macos")
 
 
+def test_the_linux_lock_matches_the_pins_and_has_the_speech_engine(dmg):
+    pins = dmg.check_target_lock("linux")  # raises on any difference
+    lock = dmg.parse_lock(dmg.LINUX_LOCK.read_text())
+    assert set(lock) == set(pins) and "onnxruntime" in lock and "setuptools" in lock
+    assert not any(n.startswith("pyobjc") or n == "pywin32" for n in lock)
+    spec = (ROOT / "packaging/fedora/freefall-kde.spec").read_text()
+    assert f"%global python /usr/bin/python{dmg.LINUX_PY_MINOR}\n" in spec
+
+
 def test_markers_are_evaluated_strictly(dmg):
     assert dmg._for_platform("pywin32==312; sys_platform == 'win32'", "win32", "3.13")
     assert not dmg._for_platform("pywin32==312; sys_platform == 'win32'", "darwin", "3.13")

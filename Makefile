@@ -24,6 +24,7 @@ help:
 	@echo "make check-linux type-check the Linux client for x86_64 Linux from any OS (rustup target)"
 	@echo "make kde         Freefall for KDE Plasma: brain, Linux client and window (clients/kde/README.md)"
 	@echo "make kde-install same, then install the window for this user (~/.local)"
+	@echo "make kde-rpm     the same as a Fedora package (packaging/fedora/README.md)"
 	@echo "make ci          the merge gate: lint, schema, tests with coverage, Rust, Swift, security (what CI runs)"
 	@echo "make fmt         format Python (ruff) and Rust (cargo fmt), and apply safe lint fixes"
 	@echo "make clean       remove .venv and build output"
@@ -169,7 +170,7 @@ appimage-linux:
 # Python a distribution ships (3.15 on Fedora 45).
 KDE_BUILD := clients/kde/build
 KDE_PREFIX ?= $(HOME)/.local
-.PHONY: kde kde-brain kde-install test-kde
+.PHONY: kde kde-brain kde-install kde-uninstall kde-rpm test-kde
 
 kde-brain:
 	@command -v uv >/dev/null 2>&1 || { echo "uv is missing: see clients/kde/README.md"; exit 1; }
@@ -193,6 +194,16 @@ kde-install: kde
 	@busctl --user --auto-start=no call run.freefall.freefall-kde /MainApplication org.qtproject.Qt.QCoreApplication quit \
 		>/dev/null 2>&1 && echo "Closed the Freefall that was running." || true
 	@echo "Installed. Open Freefall from the application launcher, or run $(KDE_PREFIX)/bin/freefall-kde"
+
+# Settings, the key in KWallet and speech models stay.
+kde-uninstall:
+	@[ -f $(KDE_BUILD)/install_manifest.txt ] || { echo "Nothing to remove: there is no $(KDE_BUILD)/install_manifest.txt"; exit 1; }
+	xargs -d '\n' rm -f < $(KDE_BUILD)/install_manifest.txt
+	@echo "Removed the window that make kde-install put in place."
+
+# Fedora x86_64 only, or its container: packaging/fedora/README.md.
+kde-rpm:
+	packaging/fedora/build-rpm.sh
 
 test-kde:
 	QT_QPA_PLATFORM=offscreen ctest --test-dir $(KDE_BUILD) --output-on-failure

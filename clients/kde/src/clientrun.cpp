@@ -87,7 +87,7 @@ void ClientRun::launch(const Options &options)
     });
     connect(m_process, &QProcess::errorOccurred, this, [this, program = options.program](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) {
-            finish(QStringLiteral("failed"), i18n("Freefall's Linux client is not at %1. Run “make kde” in the Freefall folder.", program));
+            finish(QStringLiteral("failed"), i18n("Freefall's Linux client is not at %1. Install Freefall again.", program));
         }
     });
     connect(m_process, &QProcess::finished, this, [this] {
@@ -185,7 +185,7 @@ void ClientRun::handle(const QJsonObject &event)
         if (event.value(QLatin1String("version")).toInt() != protocolVersion) {
             m_stopping = true;
             m_process->kill();
-            finish(QStringLiteral("failed"), i18n("This window and Freefall's Linux client are from different versions. Run “make kde” again."));
+            finish(QStringLiteral("failed"), i18n("This window and Freefall's Linux client are from different versions. Quit Freefall and open it again. If that does not help, install it again."));
         }
     } else if (kind == QLatin1String("session")) {
         QStringList recipients;

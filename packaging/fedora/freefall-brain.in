@@ -1,0 +1,10 @@
+#!@PYTHON@ -IB
+"""Freefall's brain, from this package's own folder and nowhere else."""
+
+import sys
+
+sys.path.insert(0, "@BRAIN@")
+
+from freefall.cli import main  # noqa: E402
+
+sys.exit(main())
