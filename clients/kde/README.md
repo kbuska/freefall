@@ -17,16 +17,23 @@ it would take. Turn on **Click and type for me** and it does them.
 
 ## Clicking and typing
 
-The switch is off every time Freefall starts. While it is on:
+The switch is off every time Freefall starts. A request then ends with the
+plan and two buttons: **Do It** clicks and types for that request only, **Do It
+and Turn On Clicking** also turns the switch on. The switch is in the tray menu
+too, and the sign you see while you talk says which of the two you will get.
+While it is on:
 
 - Freefall's window hides while it works, and comes back for a question and at
   the end. **Meta+Shift+Esc stops it** at any time. Without a key for that,
   the switch stays off.
 - Plasma asks once for the screen **and** for control of the mouse and
   keyboard.
-- It asks before risky steps, and before it types or presses Return, because
-  it can't tell whether a field is a password field. **Allow Typing for This
-  Request** covers plain text until the request ends; Return still asks.
+- It asks before risky steps and before it presses Return. It types without
+  asking when the app says that the field with the focus is an ordinary text
+  field. It asks when that is a password field or the app doesn't say; **Allow
+  Typing for This Request** then covers plain text until the request ends.
+  Firefox says so only when it was opened after Freefall first clicked or
+  typed; Chrome and Chromium don't, so there it asks.
 - `open` starts apps from the application launcher, folders and web links.
 - On Wayland, using your own mouse does not interrupt it. Use the stop key.
 
@@ -64,7 +71,8 @@ Pick one in the settings under **Voice**:
 The microphone is open only while you hold the key or the button, for at most
 two minutes, or in hands-free listening, and a sign with a level bar is above all windows for that long.
 Start talking when it says **Listening**: before that, the microphone is still
-turning on. While you talk, Freefall already connects and opens the screen, but
+turning on. A Bluetooth headset can take a few seconds to change to its
+microphone; the laptop's own microphone starts at once. While you talk, Freefall already connects and opens the screen, but
 sends nothing of it before you let go.
 
 **Hands-free:** tap the key or the button instead of holding it, and Freefall
@@ -141,6 +149,10 @@ To remove it: `xargs rm < clients/kde/build/install_manifest.txt`.
 
 - On Wayland, password manager windows are **not** hidden from the picture.
   Close them first.
+- A local model that is too big for the graphics card runs partly on the
+  processor and is slow. The settings mark such models and list them last, and
+  Freefall says so once after loading one. "Loading the model into memory"
+  means Ollama is still reading it from the disk.
 - Local models get a smaller screenshot (at most 1280 px wide), because a
   larger one can take minutes on a small graphics card.
 - `OLLAMA_API_KEY` and other keys in your shell are not used: only the key
@@ -149,7 +161,8 @@ To remove it: `xargs rm < clients/kde/build/install_manifest.txt`.
 ## How it fits together
 
 `Engine` starts the brain (`freefall serve`) on a free loopback port with one
-key and a fresh owner token. For each request `ClientRun` starts
+key and a fresh owner token. It starts with the app, if that asks you nothing
+(a locked KWallet stays locked until your first request). For each request `ClientRun` starts
 `freefall-linux app` (`../README.md`, "For desktop apps"), which asks for
 consent, opens the screen and sends back the steps. `Recorder` holds a push to
 talk recording in memory and `ClientRun` passes it on; the brain transcribes it. The QML in `src/qml` shows

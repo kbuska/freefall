@@ -97,6 +97,10 @@ Window {
                     font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.1
                 }
             }
+            DoItRow {
+                Layout.fillWidth: true
+                app: overlay.app
+            }
             RowLayout {
                 visible: overlay.app.waiting
                 spacing: Kirigami.Units.smallSpacing

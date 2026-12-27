@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import os
 import struct
 import sys
 import time
@@ -53,13 +54,34 @@ ACTION_TIMES_KEPT = 200
 MODES = {"dry-run", "background", "drive", "guide"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 # Planners with a local process to start before the first request (Codex's
-# app-server). HTTP providers already reuse one pooled connection.
+# app-server). HTTP providers reuse one pooled connection.
 WARM_VENDORS = {"chatgpt", "codex"}
 # What the planner hears when it takes over an instant `open` (planner_for_open).
 OPEN_NAME_UNKNOWN = (
     "{line} was already tried for this request and no app or folder has that name. Work out what the user means: "
     "the app's exact name, or for a website or online service its address, https:// included."
 )
+
+
+def warms_model() -> bool:
+    """The app asks for it (FREEFALL_WARM_MODEL=1): connect to the hosted
+    model, or have Ollama load the local one, while the user still talks."""
+    return os.environ.get("FREEFALL_WARM_MODEL") == "1"
+
+
+# One warm-up for each model, whichever session began it: a client opens a
+# second session right after its first, and a cancelled load would begin again.
+_warming: dict[str, asyncio.Task[None]] = {}
+
+
+async def warm_once(name: str, provider) -> None:
+    task = _warming.get(name)
+    if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
+        task = _warming[name] = asyncio.create_task(provider.warm())
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())  # read, so it is not reported
+    await asyncio.shield(task)
+
+
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
 MAX_MEMORY_CHARS = 2000
@@ -537,17 +559,21 @@ class Session:
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
         await self.emit("computer.label.updated", label=self.status)
-        if self.warming is None and split_spec(self.cfg.provider)[0] in WARM_VENDORS:
+        if self.warming is None and (split_spec(self.cfg.provider)[0] in WARM_VENDORS or warms_model()):
             self.warming = asyncio.create_task(self.warm_provider())
 
     async def warm_provider(self):
         """Get the configured planner ready while the user is still speaking:
         for Codex, start its app-server now (shared, so a request that comes
-        first waits for this start instead of a second one). Only that local
-        process starts; nothing about the screen is sent. Any failure is left
+        first waits for this start instead of a second one), and for others
+        what their `warm` says (`warms_model`). Nothing about the screen is sent. Any failure is left
         for the first request to report, as before."""
         try:
-            await get_provider(self.cfg.provider, self.cfg).warm()
+            provider = get_provider(self.cfg.provider, self.cfg)
+            if split_spec(self.cfg.provider)[0] in WARM_VENDORS:
+                await provider.warm()
+            elif hasattr(provider, "warm"):
+                await warm_once(self.cfg.provider, provider)
         except asyncio.CancelledError:
             raise
         except Exception as exc:

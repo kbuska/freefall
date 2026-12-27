@@ -233,6 +233,11 @@ int main(int argc, char **argv)
     auto *menu = new QMenu; // the tray deletes it
     menu->addAction(&open);
     menu->addAction(&stop);
+    QAction act(i18n("Click and Type for Me"));
+    act.setObjectName(u"act"_s);
+    act.setCheckable(true);
+    QObject::connect(&act, &QAction::toggled, &app, &App::setActing);
+    menu->addAction(&act);
     menu->addSeparator();
     menu->addAction(QIcon::fromTheme(u"application-exit"_s), i18n("Quit"), &qt, &QApplication::quit);
     tray.setContextMenu(menu);
@@ -245,9 +250,12 @@ int main(int argc, char **argv)
     });
     const auto update = [&] {
         stop.setEnabled(app.busy());
-        tray.setToolTip(u"ai.freefall.app"_s, i18n("Freefall"), app.busy() ? app.status() : i18n("Ready"));
+        act.setEnabled(app.canAct() && !app.busy());
+        act.setChecked(app.acting());
+        tray.setToolTip(u"ai.freefall.app"_s, i18n("Freefall"), app.busy() ? app.status() : app.modeText());
     };
     QObject::connect(&app, &App::stateChanged, &tray, update);
+    QObject::connect(&app, &App::actingChanged, &tray, update);
     update();
 
     auto *stayOpen = new StayOpen(window);
@@ -257,7 +265,7 @@ int main(int argc, char **argv)
         show(window);
     });
     QObject::connect(&app, &App::hideRequested, window, [&app, window, stayOpen] {
-        app.stayOpen() ? stayOpen->aside(app.acting()) : window->hide();
+        app.stayOpen() ? stayOpen->aside(app.acts()) : window->hide();
     });
     QObject::connect(&app, &App::stateChanged, stayOpen, [&app, stayOpen] {
         if (!app.busy()) {

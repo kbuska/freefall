@@ -11,7 +11,7 @@ Kirigami.ApplicationWindow {
 
     title: i18n("Freefall")
     width: Kirigami.Units.gridUnit * 24
-    height: Kirigami.Units.gridUnit * 34
+    height: Kirigami.Units.gridUnit * 42
     minimumWidth: Kirigami.Units.gridUnit * 18
     minimumHeight: Kirigami.Units.gridUnit * 20
 
@@ -127,6 +127,12 @@ Kirigami.ApplicationWindow {
                     elide: Text.ElideRight
                     color: Kirigami.Theme.disabledTextColor
                 }
+            }
+
+            DoItRow {
+                Layout.fillWidth: true
+                Layout.margins: Kirigami.Units.largeSpacing
+                app: root.app
             }
 
             RowLayout {
