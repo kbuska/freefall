@@ -14,6 +14,9 @@ pub struct Frame {
     /// The process the pixels came from: Some(binding) for a Private-mode
     /// frame built only from that process's windows, None for full screen.
     pub owner: Option<TargetBinding>,
+    /// A hash of each part of the picture, to tell a small change from a
+    /// large one. Empty: the backend does not say.
+    pub tiles: Vec<u64>,
 }
 
 pub trait Capture {
@@ -48,7 +51,22 @@ pub enum AxAction {
     Insert(String),
 }
 
+/// What has the keyboard focus on the whole desktop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    /// An ordinary text field, by its own role.
+    PlainField,
+    /// A password field, anything else, or nothing could tell.
+    Unknown,
+}
+
 pub trait Accessibility {
+    /// The role of the focused field in the window in front, for a full screen
+    /// session. Reads roles and states only, never a name or a text. Default:
+    /// a backend that can't tell.
+    fn focus(&mut self) -> Focus {
+        Focus::Unknown
+    }
     /// The bound target's accessibility tree, rects in pixels of the frame
     /// that shows `region` at `frame` size. Reads only that process.
     /// Windows: UI Automation. Linux: AT-SPI.

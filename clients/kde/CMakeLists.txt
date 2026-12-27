@@ -50,6 +50,7 @@ add_executable(freefall-kde src/main.cpp src/app.cpp src/drawingitem.cpp src/key
 ecm_add_qml_module(freefall-kde URI ai.freefall.kde GENERATE_PLUGIN_SOURCE)
 ecm_target_qml_sources(freefall-kde SOURCES
     src/qml/AnswerOverlay.qml
+    src/qml/DoItRow.qml
     src/qml/DrawingsOverlay.qml
     src/qml/Main.qml
     src/qml/ConfirmCard.qml

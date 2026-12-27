@@ -1455,7 +1455,7 @@ def cmd_local_models(args) -> int:
 
     servers = asyncio.run(local_models.find(_config_from_args(args)))
     if args.json:
-        print(json.dumps(local_models.to_json(servers), indent=1))
+        print(json.dumps(local_models.to_json(servers, local_models.graphics_memory()), indent=1))
         return 0
     images = {True: "images", False: "no images", None: "images: unknown"}
     for s in servers:

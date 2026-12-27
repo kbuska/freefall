@@ -21,7 +21,9 @@
 //!   again for every bus name met while walking. Background mode acts through
 //!   Action, EditableText and Component.GrabFocus, never the pointer. Password
 //!   text is never read: the field is listed by role and frame only, and only
-//!   focused by element. Full-screen sessions do not touch AT-SPI at all.
+//!   focused by element. A full screen Drive session reads only the role of the
+//!   field with the focus, before it types; other full screen sessions do not
+//!   touch AT-SPI at all.
 //!
 //! `platform: "linux"` in session.create comes from the client name (core
 //! `platform_of`). User input reaches the session through the core runner's
@@ -366,7 +368,7 @@ pub fn real_backends(mode: Mode, private: Option<&str>, stop_shortcut: bool, scr
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
-    use freefall_client_core::backend::{Accessibility, AxAction, Input};
+    use freefall_client_core::backend::{Accessibility, AxAction, Focus, Input};
     use freefall_client_core::privacy::{AxNode, ProcessProbe};
     use freefall_client_core::protocol::AxElement;
 
@@ -401,8 +403,8 @@ mod linux {
         let (keys_monitor, tx) = ChannelMonitor::new();
         let mut stops = StopMethods::default();
         let mut monitors = Vec::new();
-        // AT-SPI only in Private mode: full screen reads no app's tree, so it
-        // neither connects to the accessibility bus nor turns it on.
+        // Private mode needs AT-SPI. Full screen reads no app's elements, only
+        // in Drive which kind of field has the focus (`FocusOnly`).
         let mut atspi = match private {
             Some(_) => Some(
                 atspi_dbus::DbusSource::connect()
@@ -440,7 +442,7 @@ mod linux {
                 Ok(Real {
                     backends: Backends {
                         capture: Box::new(capture),
-                        ax: ax_backend(atspi),
+                        ax: ax_backend(atspi, mode),
                         input,
                         probe: Box::new(ProcProbe),
                     },
@@ -492,7 +494,7 @@ mod linux {
                 Ok(Real {
                     backends: Backends {
                         capture: Box::new(capture),
-                        ax: ax_backend(atspi),
+                        ax: ax_backend(atspi, mode),
                         input,
                         probe: Box::new(ProcProbe),
                     },
@@ -505,17 +507,34 @@ mod linux {
         }
     }
 
-    fn ax_backend(atspi: Option<atspi_dbus::DbusSource>) -> Box<dyn Accessibility> {
+    fn ax_backend(atspi: Option<atspi_dbus::DbusSource>, mode: Mode) -> Box<dyn Accessibility> {
         match atspi {
             Some(src) => Box::new(ax::AtspiAx::new(src, Box::new(ProcProbe))),
-            None => Box::new(NoAccessibility),
+            None => Box::new(FocusOnly {
+                // Now, not when it is first asked: apps take a moment to
+                // answer after accessibility is turned on.
+                src: (mode == Mode::Drive)
+                    .then(|| atspi_dbus::DbusSource::connect_within(FOCUS_CALL).ok())
+                    .flatten(),
+            }),
         }
     }
 
-    /// Full screen: no target, so no app's tree is ever read.
-    struct NoAccessibility;
+    /// One application's answer about the focus.
+    const FOCUS_CALL: std::time::Duration = std::time::Duration::from_millis(250);
 
-    impl Accessibility for NoAccessibility {
+    /// Full screen: no target, so no app's elements are listed. Drive asks
+    /// what kind of field has the focus before it types.
+    struct FocusOnly {
+        src: Option<atspi_dbus::DbusSource>,
+    }
+
+    impl Accessibility for FocusOnly {
+        fn focus(&mut self) -> Focus {
+            self.src
+                .as_mut()
+                .map_or(Focus::Unknown, |src| atspi::focus(src, atspi::FOCUS_WITHIN))
+        }
         fn tree(&mut self, _t: TargetBinding, _r: [f64; 4], _f: [u32; 2]) -> Result<Vec<AxNode>, String> {
             Ok(Vec::new())
         }

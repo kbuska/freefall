@@ -116,6 +116,30 @@ void KeyStore::read(const QString &name, Read then)
     });
 }
 
+void KeyStore::readIfOpen(const QString &name, Read then)
+{
+    if (m_memory.contains(name)) {
+        then(m_memory.value(name));
+        return;
+    }
+    auto ask = QDBusMessage::createMethodCall(QStringLiteral("org.kde.kwalletd6"),
+                                              QStringLiteral("/modules/kwalletd6"),
+                                              QStringLiteral("org.kde.KWallet"),
+                                              QStringLiteral("isOpen"));
+    ask << KWallet::Wallet::LocalWallet();
+    ask.setAutoStartService(false); // not running: nothing is open
+    auto *watcher = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(ask), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, name, then = std::move(then)] {
+        watcher->deleteLater();
+        const QDBusPendingReply<bool> open = *watcher;
+        if (!open.isError() && open.value()) {
+            read(name, then);
+        } else {
+            then({});
+        }
+    });
+}
+
 void KeyStore::write(const QString &name, const QString &key, Written then)
 {
     if (key.isEmpty()) {

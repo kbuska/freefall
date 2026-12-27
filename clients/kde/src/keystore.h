@@ -32,6 +32,8 @@ public:
     bool inMemory(const QString &name) const;
     /// The key, or an empty string. The wallet may ask the user to unlock it.
     void read(const QString &name, Read then);
+    /// The same, but only when the wallet is open: it never asks the user.
+    void readIfOpen(const QString &name, Read then);
     /// An empty `key` removes the entry.
     void write(const QString &name, const QString &key, Written then);
 

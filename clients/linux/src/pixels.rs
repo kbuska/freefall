@@ -132,6 +132,34 @@ impl Canvas {
         n * (y2 - y1) as usize
     }
 
+    /// A hash of each 64 x 64 part, row by row (`Frame::tiles`).
+    pub fn tiles(&self) -> Vec<u64> {
+        const SIDE: usize = 64;
+        const PRIME: u64 = 0x0100_0000_01b3;
+        let mix = |hash: u64, bytes: &[u8]| {
+            bytes.chunks(8).fold(hash, |h, part| {
+                let mut word = [0; 8];
+                word[..part.len()].copy_from_slice(part);
+                (h ^ u64::from_le_bytes(word)).wrapping_mul(PRIME).rotate_left(23)
+            })
+        };
+        let row = self.width as usize * 3;
+        if row == 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for band in self.rgb.chunks(row * SIDE) {
+            let first = out.len();
+            out.resize(first + row.div_ceil(SIDE * 3), PRIME);
+            for line in band.chunks(row) {
+                for (tile, part) in out[first..].iter_mut().zip(line.chunks(SIDE * 3)) {
+                    *tile = mix(*tile, part);
+                }
+            }
+        }
+        out
+    }
+
     /// Box-average down by an integer factor so the width is at most `max_w`.
     pub fn fit_width(self, max_w: u32) -> Canvas {
         if self.width <= max_w || max_w == 0 {
@@ -257,6 +285,26 @@ pub const JPEG_QUALITY: u8 = 70;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tiles_say_where_the_picture_changed() {
+        let plain = Canvas {
+            width: 130,
+            height: 70,
+            rgb: vec![9; 130 * 70 * 3],
+        };
+        let before = plain.tiles();
+        assert_eq!(before.len(), 3 * 2, "64 px tiles, the last ones cut off");
+        for (x, y, tile) in [(0, 0, 0), (63, 63, 0), (64, 0, 1), (129, 69, 5)] {
+            let mut now = Canvas {
+                rgb: plain.rgb.clone(),
+                ..plain
+            };
+            now.rgb[(y * 130 + x) * 3 + 2] = 8;
+            let changed: Vec<_> = (0..6).filter(|i| now.tiles()[*i] != before[*i]).collect();
+            assert_eq!(changed, [tile], "pixel {x},{y}");
+        }
+    }
 
     #[test]
     fn common_layouts_ignore_alpha_and_padding_between_rows() {

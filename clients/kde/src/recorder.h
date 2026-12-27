@@ -44,6 +44,9 @@ public:
     /// How much of the time since start() is missing from the recording that
     /// stop() returned: the device was still waking up.
     qint64 missedMs() const;
+    /// A Bluetooth headset: it changes from playing to its microphone first,
+    /// which takes seconds, and sends silence meanwhile.
+    bool isHeadset() const;
     /// How loud it is right now, 0 to 1.
     qreal level() const;
 
@@ -51,6 +54,7 @@ public:
     /// microphone stays closed.
     static void warmUp();
     static qreal levelOf(const QByteArray &pcm);
+    static bool isBluetooth(const QByteArray &id);
 
 Q_SIGNALS:
     void levelChanged();
@@ -75,6 +79,7 @@ private:
     QElapsedTimer m_started;
     qint64 m_missedMs = 0;
     bool m_awake = false;
+    bool m_headset = false;
     bool m_hasSound = false;
     std::optional<SpeechGate> m_gate; ///< after startWaiting()
     bool m_talked = false; ///< the gate opened: the recording is a request

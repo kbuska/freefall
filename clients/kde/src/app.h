@@ -34,11 +34,15 @@ class App : public QObject
     Q_PROPERTY(QString keyMessage READ keyMessage NOTIFY keyChanged)
     /// Click and type for real. Off at every start of the app.
     Q_PROPERTY(bool acting READ acting WRITE setActing NOTIFY actingChanged)
-    /// The demo has no real screen, and without a stop shortcut nothing could
-    /// stop Freefall while its window is out of the way.
+    /// The last request was only planned, and Freefall could do it.
+    Q_PROPERTY(bool canDoIt READ canDoIt NOTIFY stateChanged)
+    /// What happens to a request now: only planned, or done.
+    Q_PROPERTY(QString modeText READ modeText NOTIFY actingChanged)
     /// The window stays open while Freefall works, where the desktop allows it.
     Q_PROPERTY(bool stayOpen READ stayOpen WRITE setStayOpen NOTIFY stayOpenChanged)
     Q_PROPERTY(bool canStayOpen READ canStayOpen CONSTANT)
+    /// The demo has no real screen, and without a stop shortcut nothing could
+    /// stop Freefall while its window is out of the way.
     Q_PROPERTY(bool canAct READ canAct NOTIFY actingChanged)
     Q_PROPERTY(QString stopShortcut READ stopShortcut NOTIFY actingChanged)
     /// Who turns what the user says into text. Off until the user picks one.
@@ -100,6 +104,13 @@ public:
     bool acting() const;
     void setActing(bool acting);
     bool canAct() const;
+    /// Whether the request that runs or starts clicks and types.
+    bool acts() const;
+    bool canDoIt() const;
+    QString modeText() const;
+    /// Do what was only planned. `always`: and click and type from now on, or
+    /// else for this request only.
+    Q_INVOKABLE void doIt(bool always);
     bool stayOpen() const;
     void setStayOpen(bool stay);
     static bool canStayOpen();
@@ -217,6 +228,12 @@ private:
     void needSetting(const QString &why);
     void startEngine(const QString &key);
     void startRun();
+    /// Start the engine before it is needed, when that asks the user nothing.
+    void warmUp();
+    void warmUpSoon();
+    void modelLoaded(double onCard);
+    /// The brain's words for a recording without any talk, with a reason.
+    QString nothingHeardWhy() const;
     void runEnded(const QString &outcome, const QString &message);
     void refuse(const QString &why);
     /// Tell the user how it went: above all windows when they used the
@@ -278,6 +295,10 @@ private:
     QString m_lastError;
     bool m_acting = false; ///< the switch
     bool m_runActs = false; ///< this request clicks and types
+    bool m_actOnce = false; ///< the next one does, whatever the switch says
+    QString m_plannedRequest; ///< the last one, when it was only planned
+    QTimer m_warmUp;
+    QString m_tooBig; ///< the local model the user was told is too big
     QString m_stopShortcut;
     QString m_confirmId;
     QString m_confirmText;

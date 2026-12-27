@@ -4,6 +4,8 @@
 
 #include <KLocalizedString>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QRandomGenerator>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -58,6 +60,11 @@ QString Engine::token() const
     return m_token;
 }
 
+bool Engine::loadsModel() const
+{
+    return m_loadsModel;
+}
+
 QProcessEnvironment Engine::cleanEnvironment()
 {
     auto env = QProcessEnvironment::systemEnvironment();
@@ -80,6 +87,8 @@ QProcessEnvironment Engine::environment(const Choice &choice, const QString &tok
     env.insert(QStringLiteral("PYTHONUNBUFFERED"), QStringLiteral("1"));
     // A recording comes whole, so there is no pause to start early in.
     env.insert(QStringLiteral("FREEFALL_STT_EARLY"), QStringLiteral("off"));
+    // Connect to the model, or load a local one, while the user still talks.
+    env.insert(QStringLiteral("FREEFALL_WARM_MODEL"), QStringLiteral("1"));
     const bool hasKey = !choice.keyName.isEmpty() && !choice.key.isEmpty();
     // Names only: tells the brain an app started it and where its keys are from.
     env.insert(QStringLiteral("FREEFALL_APP_KEYS"), hasKey ? choice.keyName : QString());
@@ -127,7 +136,10 @@ void Engine::start()
             if (!line.isEmpty()) {
                 AppLog::write("engine", line);
             }
-            if (line.startsWith(QLatin1String("brain listening"))) {
+            constexpr QLatin1String model("model state: "); // providers/ollama_load.py
+            if (line.startsWith(model)) {
+                modelState(line.mid(model.size()).toUtf8());
+            } else if (line.startsWith(QLatin1String("brain listening"))) {
                 m_listening = true;
             } else if (line.startsWith(QLatin1String("error:"))) {
                 m_lastError = line.mid(6).trimmed();
@@ -140,6 +152,7 @@ void Engine::start()
         m_process->deleteLater();
         m_process = nullptr;
         m_ready = false;
+        m_loadsModel = false;
         m_poll.stop();
         if (starting) {
             fail(m_lastError.isEmpty() ? i18n("Freefall's engine stopped while it was starting.") : m_lastError);
@@ -184,6 +197,7 @@ void Engine::stop()
 {
     m_poll.stop();
     m_ready = false;
+    m_loadsModel = false;
     if (!m_process) {
         return;
     }
@@ -196,6 +210,17 @@ void Engine::stop()
         old->waitForFinished(500);
     }
     old->deleteLater();
+}
+
+void Engine::modelState(const QByteArray &json)
+{
+    const QJsonObject state = QJsonDocument::fromJson(json).object();
+    m_loadsModel = state.value(QLatin1String("state")).toString() == QLatin1String("loading");
+    if (m_loadsModel) {
+        Q_EMIT modelLoading();
+    } else {
+        Q_EMIT modelLoaded(state.value(QLatin1String("on_card")).toDouble(1));
+    }
 }
 
 void Engine::fail(const QString &why)

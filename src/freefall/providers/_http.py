@@ -30,6 +30,13 @@ def timeout_for(url: str) -> httpx.Timeout:
     return LOCAL_TIMEOUT if host and _is_loopback(host) else DEFAULT_TIMEOUT
 
 
+# How long a finished reply may take to end its body before its connection is
+# given up instead of kept for the next turn.
+END_OF_BODY_S = 0.1
+# How long an idle connection is kept (httpx: 5 s). The next request of the
+# same user is often half a minute away.
+KEEP_ALIVE_S = 90.0
+
 USER_AGENT = "freefall/0.1"
 
 # base URL -> (event loop, pooled client). An httpx.AsyncClient belongs to
@@ -53,6 +60,7 @@ def client(base_url: str = "") -> httpx.AsyncClient:
         # Match doctor: a local model should not require NO_PROXY to be reachable.
         c = httpx.AsyncClient(
             timeout=timeout_for(base_url),
+            limits=httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=KEEP_ALIVE_S),
             headers={"user-agent": USER_AGENT},
             trust_env=not _is_loopback(httpx.URL(base_url).host),
         )
@@ -60,6 +68,13 @@ def client(base_url: str = "") -> httpx.AsyncClient:
     else:
         c = entry[1]
     return c
+
+
+async def connect(base_url: str) -> None:
+    """Open the pooled connection to `base_url` before it is needed: finding,
+    connecting and TLS take a few round trips. No key and nothing of the user
+    is sent, and what the server answers does not matter."""
+    await client(base_url).head(_origin(base_url), timeout=5.0)
 
 
 async def aclose_all() -> None:
@@ -96,8 +111,9 @@ def _safe_error_text(body: bytes, limit: int = 400) -> str:
 
 async def _sse_data(resp: httpx.Response) -> AsyncIterator[str | None]:
     """Mark event boundaries with None, including a missing final blank line."""
-    saw_data = False
-    async for line in resp.aiter_lines():
+    saw_data = done = False
+    lines = resp.aiter_lines()
+    async for line in lines:
         if not line:
             yield None
         elif line.startswith("data:"):
@@ -106,12 +122,27 @@ async def _sse_data(resp: httpx.Response) -> AsyncIterator[str | None]:
                 continue
             saw_data = True
             if data == "[DONE]":
+                done = True
                 break
             yield data
     if not saw_data:
         kind = resp.headers.get("content-type", "").split(";")[0] or "no content type"
         raise ProviderError(f"{resp.url.host} sent no stream events (reply type {kind})")
     yield None
+    if done:
+        await _read_to_end(lines)
+
+
+async def _read_to_end(lines: AsyncIterator[str]) -> None:
+    """The end of the body comes right after [DONE]. A response left before it
+    closes its connection, and the next turn then pays for a new one (DNS, TCP
+    and TLS, and a slow start for the screenshot)."""
+    try:
+        async with asyncio.timeout(END_OF_BODY_S):
+            async for _ in lines:
+                pass
+    except (TimeoutError, httpx.HTTPError):
+        pass  # the reply is complete either way
 
 
 def model_not_found_hint(model_spec: str) -> str:

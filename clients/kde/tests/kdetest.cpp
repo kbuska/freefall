@@ -108,6 +108,44 @@ private Q_SLOTS:
         qunsetenv("FREEFALL_OWNER_TOKEN");
     }
 
+    void theEngineSaysHowALocalModelLoads()
+    {
+        QTemporaryDir dir;
+        Engine engine(script(dir,
+                             "[ \"$FREEFALL_WARM_MODEL\" = 1 ] || exit 1\n"
+                             "echo 'model state: {\"state\": \"loading\"}'\n"
+                             "echo 'model state: {\"state\": \"ready\", \"on_card\": 0.3}'\n"
+                             "echo 'model state: {\"state\": \"ready\"}'\nsleep 5\n"));
+        QSignalSpy loading(&engine, &Engine::modelLoading);
+        QSignalSpy loaded(&engine, &Engine::modelLoaded);
+        engine.ensure({u"ollama:m"_s, {}, {}});
+        QTRY_COMPARE(loaded.count(), 2);
+        QCOMPARE(loading.count(), 1);
+        QCOMPARE(loaded.at(0).first().toDouble(), 0.3);
+        QCOMPARE(loaded.at(1).first().toDouble(), 1.0);
+    }
+
+    void modelsTooBigForTheGraphicsCardComeLastAndSaySo()
+    {
+        const auto list = [](const QByteArray &card) {
+            return ModelList::localModels("{\"servers\":[{\"vendor\":\"ollama\",\"models\":["
+                                          "{\"id\":\"big\",\"spec\":\"ollama:big\",\"vision\":true,\"size\":24000000000},"
+                                          "{\"id\":\"small\",\"spec\":\"ollama:small\",\"vision\":true,\"size\":3300000000}]}],"
+                                          "\"graphics_memory\":" + card + "}");
+        };
+        const auto models = list("8589934592");
+        QCOMPARE(models.first().name, u"small"_s);
+        QVERIFY(!models.first().detail.contains(u"too big"_s));
+        QVERIFY2(models.last().detail.contains(u"too big for your graphics card (8 GB)"_s), qPrintable(models.last().detail));
+        QCOMPARE(list("null").first().name, u"big"_s);
+    }
+
+    void aHeadsetIsToldByItsName()
+    {
+        QVERIFY(Recorder::isBluetooth("bluez_input.AA:BB:CC"));
+        QVERIFY(!Recorder::isBluetooth("alsa_input.pci-0000_00_1f.3"));
+    }
+
     void anEngineThatCannotStartSaysWhy()
     {
         Engine missing(u"/nonexistent/freefall"_s);
