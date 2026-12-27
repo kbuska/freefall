@@ -1,3 +1,4 @@
+#include "applog.h"
 #include "clientrun.h"
 #include "drawing.h"
 #include "drawings.h"
@@ -5,6 +6,7 @@
 #include "messages.h"
 #include "modellist.h"
 #include "recorder.h"
+#include "speechgate.h"
 #include "speechmodel.h"
 #include "steps.h"
 
@@ -37,6 +39,38 @@ class KdeTest : public QObject
     Q_OBJECT
 
 private Q_SLOTS:
+    void initTestCase()
+    {
+        QVERIFY(m_state.isValid());
+        qputenv("XDG_STATE_HOME", m_state.path().toUtf8());
+    }
+
+    void theLogSaysWhatFailedAndNotWhatWasSaid()
+    {
+        QTemporaryDir dir;
+        Engine broken(script(dir, "echo 'Traceback: no model'\nexit 3\n"));
+        QSignalSpy why(&broken, &Engine::failed);
+        broken.ensure({u"openrouter:a/b"_s, u"OPENROUTER_API_KEY"_s, u"made-up"_s});
+        QTRY_COMPARE(why.count(), 1);
+        ClientRun run;
+        QSignalSpy ended(&run, &ClientRun::ended);
+        ClientRun::Options options;
+        options.program = script(dir,
+                                 "echo '{\"event\":\"heard\",\"text\":\"my secret\"}'\n"
+                                 "echo '{\"event\":\"step\",\"line\":\"type \\\"my secret\\\"\",\"ok\":true}'\n"
+                                 "echo '{\"event\":\"ended\",\"outcome\":\"failed\",\"message\":\"no answer\"}'\n");
+        run.start(options, u"my secret"_s);
+        QTRY_COMPARE(ended.count(), 1);
+        QFile file(AppLog::path());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray log = file.readAll();
+        for (const char *line : {"engine: Traceback: no model", "engine: ended by itself, code 3", "request: heard 9 characters", "request: step type: ok", "request: ended: failed no answer"}) {
+            QVERIFY2(log.contains(line), log.constData());
+        }
+        QVERIFY(!log.contains("secret") && !log.contains("made-up"));
+        QCOMPARE(file.permissions() & (QFile::ReadGroup | QFile::ReadOther), QFile::Permissions());
+    }
+
     void stepsReadAsWords()
     {
         QCOMPARE(describeStep(u"click 640 400"_s), u"Click at 640, 400"_s);
@@ -100,6 +134,13 @@ private Q_SLOTS:
         const QStringList acts = ClientRun::arguments({.program = {}, .brainUrl = u"ws://x"_s, .token = {}, .act = true});
         QCOMPARE(acts.at(acts.indexOf(u"--mode"_s) + 1), u"drive"_s);
         QVERIFY(!args.contains(u"--yes"_s) && !args.contains(u"secret"_s));
+        QVERIFY(!args.contains(u"--screen"_s));
+        ClientRun::Options second;
+        second.screen = QPoint(-1920, 290);
+        second.pickScreens = true;
+        const auto there = ClientRun::arguments(second);
+        QCOMPARE(there.at(there.indexOf(u"--screen"_s) + 1), u"-1920,290"_s);
+        QVERIFY(there.contains(u"--pick-screens"_s));
     }
 
     void aRunPassesItsEventsOnAndEndsOnce()
@@ -206,6 +247,25 @@ private Q_SLOTS:
         QCOMPARE(ended.first().first().toString(), u"done"_s);
         QCOMPARE(heard.first().at(0).toString(), u"open downloads"_s);
         QCOMPARE(heard.first().at(1).toBool(), true);
+    }
+
+    void earlierRequestsGoAlongUntilTheyAreForgotten()
+    {
+        QTemporaryDir dir;
+        const ClientRun::Options options{.program = script(dir,
+                                                           "read request\n"
+                                                           "case \"$request\" in *'\"earlier\":\"opened it\"'*) o=done ;; *earlier*) o=error ;; *) o=stopped ;; esac\n"
+                                                           "echo '{\"event\":\"ended\",\"outcome\":\"'$o'\",\"message\":\"\"}'\n"),
+                                         .brainUrl = {},
+                                         .token = {}};
+        ClientRun run;
+        for (const auto &[earlier, outcome] : {std::pair{u"opened it"_s, u"done"_s}, std::pair{QString(), u"stopped"_s}}) {
+            QSignalSpy ended(&run, &ClientRun::ended);
+            run.setEarlier(earlier);
+            run.start(options, u"close it"_s);
+            QVERIFY(ended.wait(5000));
+            QCOMPARE(ended.first().first().toString(), outcome);
+        }
     }
 
     void theLevelFollowsTheVoice()
@@ -363,6 +423,38 @@ private Q_SLOTS:
         QTRY_COMPARE(all.rowCount(), 0);
     }
 
+    void theGateHearsTalkOverTheNoiseOfTheRoom()
+    {
+        // `ms` of noise with this peak, 24 kHz.
+        const auto sound = [](int ms, int peak) {
+            QList<qint16> samples(ms * 24);
+            quint32 seed = 7;
+            for (qint16 &sample : samples) {
+                seed = seed * 1664525 + 1013904223;
+                sample = qint16(int(seed >> 16) % (2 * peak + 1) - peak);
+            }
+            return QByteArray(reinterpret_cast<const char *>(samples.constData()), samples.size() * 2);
+        };
+        for (const int room : {0, 60, 600}) {
+            SpeechGate gate(24000);
+            const int voice = 6000;
+            QCOMPARE(gate.feed(QByteArray(48000, '\0')), SpeechGate::Nothing); // waking up
+            QCOMPARE(gate.feed(sound(2000, 60 + room)), SpeechGate::Nothing);
+            QCOMPARE(gate.feed(sound(80, voice)), SpeechGate::Nothing); // a knock
+            QCOMPARE(gate.feed(sound(1000, 60 + room)), SpeechGate::Nothing);
+            QCOMPARE(gate.feed(sound(500, voice)), SpeechGate::Started);
+            QCOMPARE(gate.feed(sound(700, 60 + room)), SpeechGate::Nothing); // a breath
+            QCOMPARE(gate.feed(sound(500, voice)), SpeechGate::Nothing);
+            QCOMPARE(gate.feed(sound(1400, 60 + room)), SpeechGate::Ended);
+            QVERIFY(!gate.talking());
+        }
+        // A fan that comes on does not stay talk for ever.
+        SpeechGate gate(24000);
+        gate.feed(sound(2000, 30));
+        QCOMPARE(gate.feed(sound(1000, 300)), SpeechGate::Started);
+        QCOMPARE(gate.feed(sound(30000, 300)), SpeechGate::Ended);
+    }
+
     void answersLoadNothing()
     {
         QCOMPARE(answerMarkdown(u"**Hi**\n![x](http://a/b) <img src=x>"_s), u"**Hi**  \n!\\[x](http://a/b) &lt;img src=x>"_s);
@@ -379,6 +471,9 @@ private Q_SLOTS:
         messages.clear();
         QCOMPARE(messages.rowCount(), 0);
     }
+
+private:
+    QTemporaryDir m_state; ///< the log goes here, not in the real home folder
 };
 
 QTEST_MAIN(KdeTest)

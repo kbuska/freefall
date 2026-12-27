@@ -751,6 +751,7 @@ class Brain:
         self._spoke = False  # a say or answer line ran in this run
         self._answered = False  # an answer line ran since the last refused draw-only done
         self._draw_refused = False  # a done after only drawings was refused in this run
+        self._said_since = False  # a say line ran since that refusal
         self._ran_action = False  # an action (click, type, press, ...) ran in this run
         self._drew = False  # a drawing (box, circle, ...) ran in this run
 
@@ -1683,7 +1684,7 @@ class Brain:
         elif cmd.verb == "say":
             self.print(f'say: "{cmd.args["text"]}"')
             self.said.append(cmd.args["text"])
-            self._spoke = True
+            self._spoke = self._said_since = True
         elif cmd.verb in ("answer", "el_answer"):
             self.print(f"answer: {len(cmd.args['text'])} chars")
             self.said.append(cmd.args["text"])
@@ -2650,6 +2651,11 @@ class Brain:
             # After a refusal the model said, with answer, that the task only
             # asked to show something: the drawing and its answer are the reply.
             return False
+        if self._draw_refused and self._said_since and not ACTION_AFTER.search(task):
+            # The same with say, for a task that names no action ("it's my
+            # volume", a misheard "where's my volume"): refusing it again made
+            # the model answer until its turns ran out.
+            return False
         return not (self._spoke and QUESTION_TASK.search(task))
 
     def _after_repeat(self, changes0: int | None, result: RunResult) -> bool:
@@ -3225,7 +3231,7 @@ class Brain:
                 summary = self._done_summary
                 self.print("done refused: only drawings ran, the task asks for an action")
                 self._log("done_check", ok=False, reason="only drawings ran")
-                self._draw_refused, self._answered = True, False
+                self._draw_refused, self._answered, self._said_since = True, False, False
                 self.feedback.append(
                     "You wrote done, but you only drew on the screen (box, circle, ...), and a drawing changes "
                     "nothing in the app. If the task only asked to show it, say so with answer and done: "

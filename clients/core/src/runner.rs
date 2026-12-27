@@ -42,6 +42,23 @@ pub struct Args {
     pub show_password_managers: bool,
     /// The desktop app shows drawings on the screen (`applink` only).
     pub draw: bool,
+    /// Which monitor a full screen run looks at (`applink` only).
+    pub screens: Screens,
+}
+
+/// The user shares one or more monitors, and a run looks at one of them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Screens {
+    /// `--screen X,Y`: the one with this top left corner in the desktop, when
+    /// it is shared. None: the user shares only one.
+    pub at: Option<[i32; 2]>,
+    /// `--pick-screens`: ask which ones to share, also when that is remembered.
+    pub ask: bool,
+}
+
+fn corner(value: &str) -> Option<[i32; 2]> {
+    let (x, y) = value.split_once(',')?;
+    Some([x.parse().ok()?, y.parse().ok()?])
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -57,6 +74,9 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     // All are built and tested with fakes; none has run on Windows yet.
     if a.draw {
         return Err("--draw needs a desktop app that shows the drawings".into());
+    }
+    if a.screens != Screens::default() {
+        return Err("--screen and --pick-screens are for desktop apps".into());
     }
     if a.mode == Mode::Drive {
         return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
@@ -77,6 +97,7 @@ pub fn parse_app_args(args: &[String]) -> Result<Args, String> {
         yes: false,
         show_password_managers: false,
         draw: false,
+        screens: Screens::default(),
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -90,6 +111,8 @@ pub fn parse_app_args(args: &[String]) -> Result<Args, String> {
             "--fake" => a.fake = true,
             "--yes" => a.yes = true,
             "--draw" => a.draw = true,
+            "--screen" => a.screens.at = Some(corner(&value()?).ok_or("--screen needs X,Y")?),
+            "--pick-screens" => a.screens.ask = true,
             "--show-password-managers" => a.show_password_managers = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),

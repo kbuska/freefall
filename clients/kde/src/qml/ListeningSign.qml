@@ -15,7 +15,8 @@ Window {
     color: "transparent"
     width: card.implicitWidth
     height: card.implicitHeight
-    visible: app.signText.length > 0
+    // In the same place as an answer, which says it too then.
+    visible: app.signText.length > 0 && !(app.waiting && app.answer.length > 0)
 
     Kirigami.ShadowedRectangle {
         id: card

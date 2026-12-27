@@ -203,7 +203,7 @@ def test_an_account_without_live_words_still_prepares_in_the_pause(monkeypatch, 
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("text", ["stop", "scroll down", ""])
+@pytest.mark.parametrize("text", ["stop", "Please stop listening.", "scroll down", ""])
 def test_what_needs_no_model_prepares_nothing(monkeypatch, planner, text):
     hear(monkeypatch, text)
 
@@ -264,3 +264,21 @@ def test_a_target_that_changed_after_a_prepared_frame_is_stale():
     assert not stale(on_it, old, new, 1.2)  # as before: a frame this new is trusted
     old.meta["prepared"] = True
     assert stale(on_it, old, new, 1.2) and not stale(elsewhere, old, new, 1.2)
+
+
+def test_a_follow_up_is_prepared_with_the_requests_before_it(monkeypatch, planner):
+    hear(monkeypatch, "now close it")
+
+    async def run():
+        async with client() as (ws, s):
+            early(s)
+            await send(ws, "memory.set", text="- the user asked: open the notes; result: opened")
+            await show(ws, s, 18, picture())
+            await talk(ws, voiced(600), quiet(400))
+            await events(ws)
+            assert "open the notes" in planner.asked[0][0][1].content
+            await send(ws, "input.audio.end")
+            await commands(ws)
+            assert len(planner.asked) == 1
+
+    asyncio.run(run())

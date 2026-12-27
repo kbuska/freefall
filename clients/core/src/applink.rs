@@ -92,12 +92,19 @@ pub enum Control {
         text: String,
         #[serde(default)]
         audio: String,
+        /// Earlier requests and how they went, so "close it" means something.
+        /// Each run is a new session, and the brain keeps nothing between two.
+        #[serde(default)]
+        earlier: String,
     },
     /// A request follows: get ready for it. `early`: let the brain see the
     /// screen while the user talks.
     Prepare {
         #[serde(default)]
         early: bool,
+        /// As in the request, for what the brain asks the model before it.
+        #[serde(default)]
+        earlier: String,
     },
     /// After `prepare`: the next part of the recording.
     Sound {
@@ -204,8 +211,8 @@ struct Inbox {
     stopped: Cell<bool>,
     /// The last answer to a confirmation: id, approve, allow_typing.
     answer: RefCell<Option<(String, bool, bool)>>,
-    /// The request that came after `prepare`: text, audio.
-    request: RefCell<Option<(String, String)>>,
+    /// The request that came after `prepare`: text, audio, earlier.
+    request: RefCell<Option<(String, String, String)>>,
     /// Parts of the recording that did not go to the brain yet.
     sound: RefCell<VecDeque<String>>,
 }
@@ -227,15 +234,15 @@ impl Inbox {
         loop {
             match self.wait() {
                 Control::Consent { accept } => return accept,
-                Control::Request { text, audio } => self.keep(text, audio),
+                Control::Request { text, audio, earlier } => self.keep(text, audio, earlier),
                 Control::Sound { audio } => self.sound.borrow_mut().push_back(audio),
                 _ => return false,
             }
         }
     }
 
-    fn keep(&self, text: String, audio: String) {
-        self.request.borrow_mut().get_or_insert((text, audio));
+    fn keep(&self, text: String, audio: String, earlier: String) {
+        self.request.borrow_mut().get_or_insert((text, audio, earlier));
     }
 
     /// Whether the app asked to stop, without waiting.
@@ -248,7 +255,7 @@ impl Inbox {
                     approve,
                     allow_typing,
                 }) => *self.answer.borrow_mut() = Some((id, approve, allow_typing)),
-                Ok(Control::Request { text, audio }) => self.keep(text, audio),
+                Ok(Control::Request { text, audio, earlier }) => self.keep(text, audio, earlier),
                 Ok(Control::Sound { audio }) => self.sound.borrow_mut().push_back(audio),
                 Ok(_) => {} // a late answer
                 Err(TryRecvError::Empty) => break,
@@ -308,10 +315,12 @@ fn run(
     open: impl FnOnce() -> Result<Opened, String>,
 ) -> Result<Outcome, String> {
     let mut early = false;
+    let mut known = String::new(); // the earlier requests the brain has
     let request = match inbox.wait() {
-        Control::Request { text, audio } => Some(Request::new(text, &audio, false)?),
-        Control::Prepare { early: e } => {
+        Control::Request { text, audio, earlier } => Some((Request::new(text, &audio, false)?, earlier)),
+        Control::Prepare { early: e, earlier } => {
             early = e;
+            known = earlier;
             None
         }
         Control::Stop => return Ok(Outcome::Stopped),
@@ -372,6 +381,12 @@ fn run(
     {
         return Ok(end);
     }
+    if a.screens.at.is_some()
+        && let Some(origin) = c.display_origin()
+    {
+        // The user may not share the one the app asked for.
+        emit(out, json!({"event": "screen", "origin": origin}));
+    }
     c.set_user_monitor(user_monitor(inbox.clone(), opened.user_events));
     if let Some(opener) = opened.opener {
         c.set_opener(opener);
@@ -387,9 +402,12 @@ fn run(
             }
         }));
     }
-    let request = match request {
+    let (request, earlier) = match request {
         Some(request) => request,
         None => {
+            if !known.trim().is_empty() {
+                c.send_memory(&known)?;
+            }
             emit(out, json!({"event": "state", "state": "ready"}));
             match wait_for_request(&mut c, inbox, out, early)? {
                 Some(request) => request,
@@ -397,6 +415,9 @@ fn run(
             }
         }
     };
+    if !earlier.trim().is_empty() && earlier != known {
+        c.send_memory(&earlier)?;
+    }
     let outcome = work(&mut c, a, &request, inbox, out);
     c.release_input();
     outcome
@@ -410,7 +431,7 @@ fn wait_for_request(
     inbox: &Inbox,
     out: &Out,
     early: bool,
-) -> Result<Option<Request>, String> {
+) -> Result<Option<(Request, String)>, String> {
     let mut sounded = false;
     let mut last_frame: Option<Instant> = None;
     loop {
@@ -422,8 +443,8 @@ fn wait_for_request(
             c.send_audio(&samples(&audio)?)?;
             sounded = true;
         }
-        if let Some((text, audio)) = inbox.request.take() {
-            return Request::new(text, &audio, sounded).map(Some);
+        if let Some((text, audio, earlier)) = inbox.request.take() {
+            return Request::new(text, &audio, sounded).map(|request| Some((request, earlier)));
         }
         if early && sounded && last_frame.is_none_or(|t| t.elapsed() >= FRAME_EVERY) {
             c.capture_once()?;
@@ -753,8 +774,8 @@ mod tests {
     use tungstenite::Message;
 
     /// What the stub brain got: frames per connection, confirmation answers,
-    /// recorded audio.
-    type Seen = (Vec<usize>, Vec<bool>, Vec<u8>);
+    /// recorded audio, earlier requests.
+    type Seen = (Vec<usize>, Vec<bool>, Vec<u8>, Vec<String>);
 
     /// A brain on a free loopback port. It answers each session with
     /// `created`, each request with `replies` and each confirmation with
@@ -764,7 +785,7 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("ws://{}/v1/session", listener.local_addr().unwrap());
         let handle = std::thread::spawn(move || {
-            let (mut frames, mut answers, mut audio) = (Vec::new(), Vec::new(), Vec::new());
+            let (mut frames, mut answers, mut audio, mut earlier) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
             let done = done().1;
             for stream in listener.incoming() {
                 let stream = stream.unwrap();
@@ -790,6 +811,10 @@ mod tests {
                             answers.push(v["data"]["approved"].as_bool().unwrap());
                             vec![(ev::TASK_UPDATED, &done)]
                         }
+                        ev::MEMORY_SET => {
+                            earlier.push(v["data"]["text"].as_str().unwrap().to_string());
+                            Vec::new()
+                        }
                         ev::INPUT_TEXT_APPEND | ev::INPUT_AUDIO_END => replies.iter().map(|(k, v)| (*k, v)).collect(),
                         _ => Vec::new(),
                     };
@@ -801,7 +826,7 @@ mod tests {
                     }
                 }
             }
-            (frames, answers, audio)
+            (frames, answers, audio, earlier)
         });
         (url, handle)
     }
@@ -821,6 +846,7 @@ mod tests {
         frames: Vec<usize>,
         answers: Vec<bool>,
         audio: Vec<u8>,
+        earlier: Vec<String>,
         opened: bool,
     }
 
@@ -894,13 +920,14 @@ mod tests {
         let addr = url.trim_start_matches("ws://").trim_end_matches("/v1/session");
         drop(std::net::TcpStream::connect(addr).unwrap());
         let events = events.borrow().clone();
-        let (frames, answers, audio) = stub.join().unwrap();
+        let (frames, answers, audio, earlier) = stub.join().unwrap();
         Served {
             outcome,
             events,
             frames,
             answers,
             audio,
+            earlier,
             opened: opened.get(),
         }
     }
@@ -1087,6 +1114,32 @@ mod tests {
             (frames(true, true), frames(true, false), frames(false, true)),
             (1, 0, 0)
         );
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn earlier_requests_go_along_only_when_the_app_sends_them() {
+        let file = consent_file("earlier");
+        let long = format!(
+            r#"{{"type":"request","text":"close it","earlier":"{}"}}"#,
+            "é".repeat(2100)
+        );
+        for prepare in [false, true] {
+            let mut controls = vec![r#"{"type":"prepare"}"#, YES, &long];
+            if !prepare {
+                controls = vec![&long, YES];
+            }
+            let s = served(vec![done()], &controls, Some(file.clone()), true);
+            assert_eq!(s.outcome, Outcome::Done, "{:?}", s.events);
+            assert_eq!(s.earlier, vec!["é".repeat(2000)]);
+        }
+        // With `prepare`, the brain has them before the request, and once.
+        let prepare = r#"{"type":"prepare","earlier":"opened it"}"#;
+        let request = r#"{"type":"request","text":"close it","earlier":"opened it"}"#;
+        let s = served(vec![done()], &[prepare, request], Some(file.clone()), true);
+        assert_eq!(s.earlier, ["opened it"]);
+        let s = served(vec![done()], &[REQUEST, YES], Some(file.clone()), true);
+        assert!(s.earlier.is_empty());
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 

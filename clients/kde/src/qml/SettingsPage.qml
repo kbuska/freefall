@@ -44,6 +44,36 @@ Kirigami.ScrollablePage {
             ColumnLayout {
                 Layout.fillWidth: true
                 Layout.topMargin: Kirigami.Units.largeSpacing
+                visible: page.app.severalScreens()
+                spacing: Kirigami.Units.smallSpacing
+
+                Kirigami.Heading {
+                    level: 4
+                    text: i18n("Monitors")
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: Kirigami.Theme.disabledTextColor
+                    text: again.asked ? i18n("The next request asks which monitors to share.") : i18n("Freefall looks at the monitor your mouse is on, if you share it.")
+                }
+                Controls.Button {
+                    id: again
+
+                    property bool asked: false
+
+                    text: i18n("Choose monitors again")
+                    enabled: !asked
+                    onClicked: {
+                        page.app.pickScreensAgain();
+                        asked = true;
+                    }
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: Kirigami.Units.largeSpacing
                 spacing: Kirigami.Units.smallSpacing
 
                 Kirigami.Heading {

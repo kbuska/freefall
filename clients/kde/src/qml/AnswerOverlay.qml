@@ -97,6 +97,24 @@ Window {
                     font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.1
                 }
             }
+            RowLayout {
+                visible: overlay.app.waiting
+                spacing: Kirigami.Units.smallSpacing
+
+                Kirigami.Icon {
+                    Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                    Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                    source: "audio-input-microphone-symbolic"
+                    isMask: true
+                    color: Kirigami.Theme.negativeTextColor
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    text: overlay.app.signText
+                    elide: Text.ElideRight
+                    font.bold: true
+                }
+            }
         }
     }
 }

@@ -164,6 +164,18 @@ def test_a_box_alone_does_not_do_an_action_task():
     assert "you only drew on the screen" in feedback
 
 
+def test_a_spoken_answer_ends_a_task_that_names_no_action():
+    """Live on Linux: "where's my volume" was heard as "It's my volume.", and
+    each answer was refused until the turns ran out."""
+    turns = [f'box {x} 700 20 20 "volume"\nsay "Here it is."\ndone "shown"\n' for x in (900, 910, 920, 930)]
+    brain, _, _, _ = _brain(turns, step_done=0.9)
+    result = asyncio.run(brain.run("It's my volume."))
+    assert result.status == "done" and result.turns == 2
+    brain, _, _, _ = _brain(turns, step_done=0.9, max_turns=3)
+    result = asyncio.run(brain.run("Mute the volume, then skip the ad."))
+    assert result.status == "unverified"
+
+
 def test_a_drawing_is_the_answer_to_a_show_task():
     brain, _, _, _ = _brain(['circle 636 515 37\ndone "The Gmail icon is circled."\n'], step_done=0.9)
     result = asyncio.run(brain.run("Can you show me where the Gmail icon is? Circle it."))

@@ -6,6 +6,9 @@
 #include <QTimer>
 
 #include <memory>
+#include <optional>
+
+#include "speechgate.h"
 
 class QAudioSource;
 class QIODevice;
@@ -27,6 +30,9 @@ public:
 
     /// Why the microphone cannot be used, or empty: it records.
     QString start();
+    /// The same without a key: it keeps only the last moment until someone
+    /// talks, and tells when they start and stop.
+    QString startWaiting();
     /// Closes the microphone and returns what it recorded.
     QByteArray stop();
     void discard();
@@ -52,6 +58,9 @@ Q_SIGNALS:
     /// There is more sound.
     void levelChanged();
     void awake();
+    /// After startWaiting(). What was said just before is in the recording.
+    void talkStarted();
+    void talkEnded();
     /// maxSeconds are over; the owner calls stop().
     void full();
     /// The microphone went away. Nothing is kept.
@@ -70,4 +79,6 @@ private:
     qint64 m_missedMs = 0;
     bool m_awake = false;
     bool m_hasSound = false;
+    std::optional<SpeechGate> m_gate; ///< after startWaiting()
+    bool m_talked = false; ///< the gate opened: the recording is a request
 };
