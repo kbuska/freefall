@@ -111,6 +111,10 @@ pub fn recipient(spec: &str, base_url: &dyn Fn(&str) -> Option<String>) -> Optio
     if (vendor == "jev" || vendor == "typesafe") && rest.to_ascii_lowercase().starts_with("openrouter:") {
         return Some("OpenRouter".into());
     }
+    if vendor == "openrouter-live" {
+        // Words while the user talks, and Whisper when that does not work.
+        return Some("OpenRouter (Mistral and OpenAI models)".into());
+    }
     if let Some(label) = self_hosted(&vendor) {
         return match base_url(&vendor).filter(|u| !u.trim().is_empty()) {
             Some(url) if is_loopback(host(url.trim())) => None,
@@ -292,6 +296,10 @@ mod tests {
         );
         assert_eq!(recipient("jev", &none).as_deref(), Some("TypeSafe"));
         assert_eq!(recipient("groq:whisper-large-v3", &none).as_deref(), Some("Groq"));
+        assert_eq!(
+            recipient("openrouter-live:mistralai/voxtral-mini-transcribe-realtime-3", &none).as_deref(),
+            Some("OpenRouter (Mistral and OpenAI models)")
+        );
         assert_eq!(recipient("whisper-local", &none), None);
         for local in ["parakeet:v3", "canary:180m-flash", "whisper:small", "off"] {
             assert_eq!(recipient(local, &none), None, "{local}");

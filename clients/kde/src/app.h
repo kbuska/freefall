@@ -34,11 +34,15 @@ class App : public QObject
     Q_PROPERTY(QString keyMessage READ keyMessage NOTIFY keyChanged)
     /// Click and type for real. Off at every start of the app.
     Q_PROPERTY(bool acting READ acting WRITE setActing NOTIFY actingChanged)
-    /// The demo has no real screen, and without a stop shortcut nothing could
-    /// stop Freefall while its window is out of the way.
+    /// The last request was only planned, and Freefall could do it.
+    Q_PROPERTY(bool canDoIt READ canDoIt NOTIFY stateChanged)
+    /// What happens to a request now: only planned, or done.
+    Q_PROPERTY(QString modeText READ modeText NOTIFY actingChanged)
     /// The window stays open while Freefall works, where the desktop allows it.
     Q_PROPERTY(bool stayOpen READ stayOpen WRITE setStayOpen NOTIFY stayOpenChanged)
     Q_PROPERTY(bool canStayOpen READ canStayOpen CONSTANT)
+    /// The demo has no real screen, and without a stop shortcut nothing could
+    /// stop Freefall while its window is out of the way.
     Q_PROPERTY(bool canAct READ canAct NOTIFY actingChanged)
     Q_PROPERTY(QString stopShortcut READ stopShortcut NOTIFY actingChanged)
     /// Who turns what the user says into text. Off until the user picks one.
@@ -48,7 +52,12 @@ class App : public QObject
     Q_PROPERTY(QString language READ language WRITE setLanguage NOTIFY voiceChanged)
     /// The choices for it: `text` and `value`.
     Q_PROPERTY(QVariantList languages READ languages CONSTANT)
+    /// Ask the model in a pause, so the first step is ready when the user lets go.
+    Q_PROPERTY(bool prepareEarly READ prepareEarly WRITE setPrepareEarly NOTIFY voiceChanged)
     Q_PROPERTY(SpeechModel *speechModel READ speechModel CONSTANT)
+    /// The model for clicking that Freefall can set up in Ollama, and which one.
+    Q_PROPERTY(SpeechModel *screenModel READ screenModel CONSTANT)
+    Q_PROPERTY(QString screenModelSpec READ screenModelSpec WRITE setScreenModelSpec NOTIFY choiceChanged)
     Q_PROPERTY(QString talkShortcut READ talkShortcut NOTIFY voiceChanged)
     /// The microphone is open.
     Q_PROPERTY(bool listening READ listening NOTIFY listeningChanged)
@@ -61,6 +70,8 @@ class App : public QObject
     Q_PROPERTY(qreal level READ level NOTIFY levelChanged)
     /// What the sign above all windows says; empty: no sign.
     Q_PROPERTY(QString signText READ signText NOTIFY signChanged)
+    /// What the user said so far, when it is known while they talk.
+    Q_PROPERTY(QString words READ words NOTIFY wordsChanged)
     /// The answer to a request spoken with the shortcut, shown above all
     /// windows instead of in Freefall's own. Empty: none.
     Q_PROPERTY(QString answer READ answer NOTIFY answerChanged)
@@ -97,6 +108,13 @@ public:
     bool acting() const;
     void setActing(bool acting);
     bool canAct() const;
+    /// Whether the request that runs or starts clicks and types.
+    bool acts() const;
+    bool canDoIt() const;
+    QString modeText() const;
+    /// Do what was only planned. `always`: and click and type from now on, or
+    /// else for this request only.
+    Q_INVOKABLE void doIt(bool always);
     bool stayOpen() const;
     void setStayOpen(bool stay);
     static bool canStayOpen();
@@ -111,7 +129,12 @@ public:
     QString language() const;
     void setLanguage(const QString &code);
     QVariantList languages() const;
+    bool prepareEarly() const;
+    void setPrepareEarly(bool prepare);
     SpeechModel *speechModel();
+    SpeechModel *screenModel();
+    QString screenModelSpec() const;
+    void setScreenModelSpec(const QString &spec);
     QString talkShortcut() const;
     void setTalkShortcut(const QString &keys);
     bool listening() const;
@@ -120,6 +143,7 @@ public:
     bool hearing() const;
     qreal level() const;
     QString signText() const;
+    QString words() const;
     QString answer() const;
     QString answerTo() const;
     bool answerIsMarkdown() const;
@@ -170,6 +194,7 @@ Q_SIGNALS:
     void listeningChanged();
     void levelChanged();
     void signChanged();
+    void wordsChanged();
     void answerChanged();
     /// The drawings that follow are for this area of the desktop (the monitor
     /// that Freefall looks at), as `[x, y, w, h]`.
@@ -192,6 +217,11 @@ private:
     /// Get the key and the engine for the request that begins or is spoken now.
     void getReady();
     void finishTalking();
+    /// Give the client what was recorded since the last time.
+    void passSound();
+    /// The part of `recording` that the client does not have yet.
+    QByteArray rest(const QByteArray &recording) const;
+    void setWords(const QString &words);
     /// Whether spoken requests can work; tells the user what is missing.
     bool voiceReady();
     void talkingStarted();
@@ -211,6 +241,12 @@ private:
     void needSetting(const QString &why);
     void startEngine(const QString &key);
     void startRun();
+    /// Start the engine before it is needed, when that asks the user nothing.
+    void warmUp();
+    void warmUpSoon();
+    void modelLoaded(double onCard);
+    /// The brain's words for a recording without any talk, with a reason.
+    QString nothingHeardWhy() const;
     void runEnded(const QString &outcome, const QString &message);
     void refuse(const QString &why);
     /// Tell the user how it went: above all windows when they used the
@@ -227,6 +263,7 @@ private:
     Messages m_messages;
     ModelList m_models;
     SpeechModel m_speechModel;
+    SpeechModel m_screenModel;
     Recorder m_recorder;
     Provider m_provider = OpenRouter;
     State m_state = State::Idle;
@@ -242,6 +279,10 @@ private:
     int m_requests = 0; ///< tells a request from the one before it
     QString m_request; ///< waiting for the key or the engine
     QByteArray m_recording; ///< the same, for a spoken request
+    qsizetype m_passed = 0; ///< how much of the recording the client has
+    QString m_words;
+    bool m_heardLive = false; ///< the words came while the user talked
+    bool m_prepareEarly = true;
     bool m_spoken = false; ///< this request, and it is not text yet
     QString m_clientState; ///< what the client said while the user talked
     bool m_quietStop = false; ///< a tap on the talk key is no request to report on
@@ -271,6 +312,10 @@ private:
     QString m_lastError;
     bool m_acting = false; ///< the switch
     bool m_runActs = false; ///< this request clicks and types
+    bool m_actOnce = false; ///< the next one does, whatever the switch says
+    QString m_plannedRequest; ///< the last one, when it was only planned
+    QTimer m_warmUp;
+    QString m_tooBig; ///< the local model the user was told is too big
     QString m_stopShortcut;
     QString m_confirmId;
     QString m_confirmText;

@@ -646,6 +646,45 @@ fn cmd(id: &str, line: &str) -> Value {
     json!({"cmd_id": id, "line": line, "frame_seq": 1, "mode": "drive"})
 }
 
+#[test]
+fn typing_approved_by_reading_the_field_reads_it_again_before_it_runs() {
+    use freefall_client_core::backend::Focus::{PlainField, Unknown};
+    let run = |answers: &[freefall_client_core::backend::Focus]| {
+        let (mut c, mut brain, h) = drive_session();
+        c.cfg.confirm = ConfirmPolicy::Ask;
+        *h.focus.borrow_mut() = answers.to_vec();
+        brain.say(
+            "confirm.request",
+            json!({"confirm_id": "k1", "cmd_id": "c1", "summary": "type \"hi\"", "countdown_s": 60}),
+        );
+        c.pump(T).unwrap();
+        assert!(c.focus_is_plain());
+        c.approve_read().unwrap();
+        assert_eq!(brain.expect("confirm.reply")["approved"], json!(true));
+        let mut line = cmd("c1", "type \"hi\"");
+        line["confirmed"] = json!(true);
+        let result = command(&mut brain, &mut c, json!([line]))[0].clone();
+        let typed = !h.posted.borrow().is_empty();
+        (result, typed)
+    };
+    let (ok, typed) = run(&[PlainField, PlainField]);
+    assert_eq!((&ok["ok"], typed), (&json!(true), true), "{ok}");
+    // The focus moved to a password field in between.
+    let (refused, typed) = run(&[PlainField, Unknown]);
+    assert_eq!((&refused["ok"], typed), (&json!(false), false), "{refused}");
+}
+
+#[test]
+fn only_a_full_screen_session_that_acts_reads_the_focus() {
+    use freefall_client_core::backend::Focus::PlainField;
+    for (mode, private) in [(Mode::DryRun, false), (Mode::Background, true)] {
+        let (mut c, _brain, h) = session(mode, private);
+        h.focus.borrow_mut().push(PlainField);
+        assert!(!c.focus_is_plain());
+        assert_eq!(h.focus.borrow().len(), 1, "never asked");
+    }
+}
+
 /// A monitor that hands out one batch of user events per poll, in order.
 fn monitor(polls: Vec<Vec<UserEvent>>) -> Box<dyn FnMut() -> Vec<UserEvent>> {
     let mut polls = polls.into_iter();

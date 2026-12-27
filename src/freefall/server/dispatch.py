@@ -88,7 +88,9 @@ def stale(cmd, frame, latest, now):
     if cmd.verb in READS_ITS_FRAME:
         return False  # posts no input; its zoom comes from the turn's own frame (public #938)
     point = target(cmd, frame)
-    if not point or latest is frame or now - frame.t <= 1.5:
+    # A frame from before the user let go of the talk key (brain/prepared.py)
+    # is compared however new it is: the screen may differ in small places.
+    if not point or latest is frame or (now - frame.t <= 1.5 and not frame.meta.get("prepared")):
         return False
     if (frame.width, frame.height, frame.meta.get("display")) != (
         latest.width,

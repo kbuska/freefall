@@ -59,7 +59,7 @@ names this flag.
 | Full screen (default) | root window, RandR monitors | ScreenCast portal, monitor source, PipeWire (`pipewire` feature) |
 | Private mode (fail closed) | the target's own window pixmaps (Composite) on a black frame; windows by `_NET_WM_PID` plus /proc start time; a window shows only after Damage reports the app redrew all of it since its pixmap was made (first redirect, map, resize) | ScreenCast portal, window source (the compositor streams that one window) |
 | Password manager windows (desktop apps) | the visible part blacked out of every frame, full screen and Private mode, by /proc name, executable or WM_CLASS, and the KDE wallet daemon's "KDE Wallet" and Seahorse's "Passwords and Keys" by exact WM_NAME (`privacy::is_password_manager`); a managed, non-32-bit window above covers it (`privacy::visible_vaults`); the list is read before and after each grab; `--show-password-managers` turns it off | not hidden: the portal hands over finished frames and lists no windows |
-| Accessibility (Private mode only) | AT-SPI over zbus, only connections whose pid (and start time) is the target, checked again for every bus name met while walking; password text never read (listed by role and frame only); full-screen runs never touch AT-SPI | same |
+| Accessibility (Private mode only) | AT-SPI over zbus, only connections whose pid (and start time) is the target, checked again for every bus name met while walking; password text never read (listed by role and frame only); full-screen runs never touch AT-SPI, except `--mode drive`: before typing it reads the role and state of the focused element in the active window, never a name or text | same |
 | Background mode | AT-SPI Action (a press-like action only, never "action 0"), EditableText, Component.GrabFocus; pointer and keyboard untouched; coordinate input refused | same |
 | Drive mode | XTest (refused while the user holds a modifier) | RemoteDesktop portal |
 | Esc twice | XInput2 raw events; XTest input is tagged as the agent's | GlobalShortcuts portal stop shortcut (default Super+Esc), stops everything at once; counts only when the compositor reports the keys it bound |
@@ -213,8 +213,9 @@ The app writes:
 |---|---|
 | `{"type":"request","text":"..."}` | first line: what the user asked (not an argument, because other users can read a command line) |
 | `{"type":"request","audio":"..."}` | instead of text: a push to talk recording, base64 of 16-bit mono samples at 24 kHz, at most 120 s. The brain needs a speech-to-text (`freefall serve --stt`) |
-| `"earlier":"..."` in a request | optional: earlier requests and how they went, at most 2000 characters, so a follow-up ("close it") makes sense. It goes to the model as untrusted context |
-| `{"type":"prepare"}` | optional first line, when the user starts to talk: ask for consent and open the screen now, and wait for the request. Nothing of the screen is sent before it |
+| `"earlier":"..."` in a request or `prepare` | optional: earlier requests and how they went, at most 2000 characters, so a follow-up ("close it") makes sense. It goes to the model as untrusted context |
+| `{"type":"prepare","early":false}` | optional first line, when the user starts to talk: ask for consent and open the screen now, and wait for the request. Nothing of the screen is sent before it, unless `early` is true: then the brain gets a picture a second from the first sound on, so that it can ask the model in a pause (`FREEFALL_PREPARE_EARLY=1`). It has no task and sends no command before the `request` either way |
+| `{"type":"sound","audio":"..."}` | after `prepare`: the next part of the recording, while the user talks. It goes to the brain after the yes. The `request` then carries the rest, which may be empty |
 | `{"type":"consent","accept":true}` | the answer to `waiting_for_consent` |
 | `{"type":"confirm","id":"...","approve":true,"allow_typing":false}` | the answer to a `confirm` event; `allow_typing` types plain text without asking for the rest of this request |
 | `{"type":"stop"}` | stop everything, like Esc twice; so does the end of stdin |
@@ -223,11 +224,12 @@ The client writes:
 
 | `event` | Fields |
 |---|---|
-| `hello` | `version` (1), `client`, `mode` |
+| `hello` | `version` (2), `client`, `mode` |
 | `session` | `brain`, `provider`, `verified`, `recipients` (who gets the screen; empty: it stays on this computer) |
 | `state` | `state`: `waiting_for_consent`, `opening_screen`, `ready` (after `prepare`), `looking`, `transcribing` (after `audio`), `thinking` |
 | `screen` | only with `--screen X,Y`: `origin`, the corner of the monitor it looks at. It is another one when the user does not share the one at X,Y |
-| `heard` | `text`: what the brain made of the recording |
+| `hearing` | `text`: what the user said so far, with live speech-to-text (`--stt openrouter-live:<model>`) |
+| `heard` | `text`: what the brain made of the recording; `live`: it was heard while the user talked |
 | `step` | `id`, `line` (the command, typed text included: show it, never log it), `ok`, `error` |
 | `confirm` | `id`, `summary` (the command and why it asks), `seconds` until no answer is a no, `typing` (plain text for a field nothing could read, maybe a password field) |
 | `say`, `note` | `text`: a reply for the user (Markdown), a line of the session log |
@@ -245,8 +247,10 @@ once, and each run streams one of them. `--pick-screens` asks again. Without
 run cannot show a confirmation. Pass it only while the user has turned that on
 in your app, and give them a stop that works while your window is hidden. In
 drive mode `open` starts an app from the desktop's menu entries, a folder or a
-link. A full screen session reads no app's fields, so typing and Return ask
-first. On Wayland nothing reports the user's own input, so moving the mouse
+link. A full screen session reads no app's text. Before it types it reads only
+the role and state of the focused element: an ordinary text field needs no
+question, and a password field, an unclear answer or none asks first. Return
+always asks. On Wayland nothing reports the user's own input, so moving the mouse
 does not interrupt Freefall there as it does on X11.
 
 The screen is opened only after the yes, so on Wayland the desktop's

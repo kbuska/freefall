@@ -76,6 +76,69 @@ Kirigami.ScrollablePage {
                 Layout.topMargin: Kirigami.Units.largeSpacing
                 spacing: Kirigami.Units.smallSpacing
 
+                visible: page.app.provider === App.Local
+
+                Kirigami.Heading {
+                    level: 4
+                    text: i18n("Holo, a model made for clicking (runs in Ollama)")
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+
+                    Controls.ComboBox {
+                        Layout.fillWidth: true
+                        Accessible.name: i18n("Holo size")
+                        enabled: !page.app.screenModel.downloading
+                        textRole: "text"
+                        valueRole: "value"
+                        model: [
+                            { text: i18n("Holo 3.1 4B, faster (3.4 GB)"), value: "ollama:holo3.1-freefall:4b" },
+                            { text: i18n("Holo 3.1 9B, more accurate (6.3 GB)"), value: "ollama:holo3.1-freefall:9b" }
+                        ]
+                        currentIndex: page.app.screenModelSpec.endsWith(":9b") ? 1 : 0
+                        onActivated: page.app.screenModelSpec = currentValue
+                    }
+                    Controls.Button {
+                        visible: !page.app.screenModel.ready && !page.app.screenModel.downloading
+                        icon.name: "download"
+                        text: i18n("Download")
+                        onClicked: page.app.screenModel.download()
+                    }
+                    Controls.Button {
+                        visible: page.app.screenModel.downloading
+                        text: i18n("Cancel")
+                        onClicked: page.app.screenModel.cancel()
+                    }
+                    Controls.Button {
+                        visible: page.app.screenModel.ready && page.app.model !== page.app.screenModelSpec
+                        text: i18n("Use")
+                        onClicked: page.app.chooseModel(page.app.screenModelSpec)
+                    }
+                    Controls.Button {
+                        visible: page.app.screenModel.ready
+                        text: i18n("Remove")
+                        onClicked: page.app.screenModel.remove()
+                    }
+                }
+                Controls.ProgressBar {
+                    Layout.fillWidth: true
+                    visible: page.app.screenModel.downloading
+                    value: page.app.screenModel.progress
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    wrapMode: Text.Wrap
+                    text: page.app.screenModel.problem
+                    color: Kirigami.Theme.negativeTextColor
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: Kirigami.Units.largeSpacing
+                spacing: Kirigami.Units.smallSpacing
+
                 Kirigami.Heading {
                     level: 4
                     text: i18n("Voice")
@@ -89,7 +152,7 @@ Kirigami.ScrollablePage {
                     valueRole: "value"
                     model: [
                         { text: i18n("Off"), value: App.VoiceOff },
-                        { text: i18n("Whisper through OpenRouter"), value: App.VoiceOpenRouter },
+                        { text: i18n("OpenRouter, while you talk"), value: App.VoiceOpenRouter },
                         { text: i18n("Whisper on this computer"), value: App.VoiceLocal }
                     ]
                     Component.onCompleted: currentIndex = indexOfValue(page.app.voice)
@@ -105,7 +168,7 @@ Kirigami.ScrollablePage {
                             ? i18nc("%1 is a key combination", "Hold %1 or the microphone button, talk, then let go.", page.app.talkShortcut)
                             : i18n("Hold the microphone button, talk, then let go.");
                         const where = page.app.voice === App.VoiceOpenRouter
-                            ? i18n("Each recording goes to OpenRouter.")
+                            ? i18n("Your voice goes to OpenRouter while you talk: to Voxtral for live words, or to Whisper when that is not available.")
                             : i18n("Recordings stay on this computer.");
                         return how + " " + where;
                     }
@@ -159,6 +222,22 @@ Kirigami.ScrollablePage {
                     model: page.app.languages
                     Component.onCompleted: currentIndex = indexOfValue(page.app.language)
                     onActivated: page.app.language = currentValue
+                }
+                Controls.CheckBox {
+                    id: prepareEarly
+
+                    Layout.fillWidth: true
+                    visible: page.app.voice !== App.VoiceOff && page.app.provider !== App.Demo
+                    text: i18n("Prepare the first step while I talk")
+                    checked: page.app.prepareEarly
+                    onToggled: page.app.prepareEarly = checked
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    visible: prepareEarly.visible
+                    wrapMode: Text.Wrap
+                    color: Kirigami.Theme.disabledTextColor
+                    text: i18n("When you pause, the model already gets your screen and your words. Freefall does nothing with its answer until you let go, and drops it if you go on talking. A request can then use up to two more model calls.")
                 }
                 Controls.ProgressBar {
                     Layout.fillWidth: true

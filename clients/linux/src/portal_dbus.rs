@@ -531,6 +531,7 @@ impl Capture for PortalCapture {
             width: canvas.width,
             height: canvas.height,
             owner,
+            tiles: canvas.tiles(),
         })
     }
 }

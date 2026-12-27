@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
+use crate::backend::{Accessibility, AxAction, Backends, Capture, Focus, Frame, Input};
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -29,7 +29,11 @@ pub struct FakeCapture {
     pub opens_during_grab: Rc<RefCell<Vec<[f64; 4]>>>,
     /// What each grab blacked out (`CapturePlan::hidden_after_grab`).
     pub hidden: Rc<RefCell<Vec<Vec<[f64; 4]>>>>,
+    /// The next screens (picture, tiles); the last one stays. None: the fixture.
+    pub screens: Rc<RefCell<Vec<Screen>>>,
 }
+
+pub type Screen = (Vec<u8>, Vec<u64>);
 
 impl FakeCapture {
     pub fn new() -> Self {
@@ -48,6 +52,7 @@ impl FakeCapture {
             plans: Rc::default(),
             opens_during_grab: Rc::default(),
             hidden: Rc::default(),
+            screens: Rc::default(),
         }
     }
 }
@@ -86,11 +91,18 @@ impl Capture for FakeCapture {
         // The fixture stands in for whatever the plan allows; Private-mode
         // frames report the owner the test set.
         let owner = if plan.keep.is_some() { self.owner } else { None };
+        let mut screens = self.screens.borrow_mut();
+        let (jpeg, tiles) = match screens.len() {
+            0 => (FIXTURE_JPEG.to_vec(), Vec::new()),
+            1 => screens[0].clone(),
+            _ => screens.remove(0),
+        };
         Ok(Frame {
-            jpeg: FIXTURE_JPEG.to_vec(),
+            jpeg,
             width: FIXTURE_SIZE[0],
             height: FIXTURE_SIZE[1],
             owner,
+            tiles,
         })
     }
 }
@@ -103,9 +115,19 @@ pub struct FakeAccessibility {
     /// Every tree read fails with this error while it is set (a timeout, a
     /// dead AT-SPI bus).
     pub fail: Rc<RefCell<Option<String>>>,
+    /// The next answers of `focus`; none left: it can't tell.
+    pub focus: Rc<RefCell<Vec<Focus>>>,
 }
 
 impl Accessibility for FakeAccessibility {
+    fn focus(&mut self) -> Focus {
+        let mut next = self.focus.borrow_mut();
+        if next.is_empty() {
+            Focus::Unknown
+        } else {
+            next.remove(0)
+        }
+    }
     fn tree(&mut self, target: TargetBinding, _region: [f64; 4], _frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.reads.borrow_mut().push(target);
         if let Some(e) = self.fail.borrow().clone() {
@@ -216,6 +238,8 @@ pub struct FakeHandles {
     pub plans: Rc<RefCell<Vec<CapturePlan>>>,
     pub opens_during_grab: Rc<RefCell<Vec<[f64; 4]>>>,
     pub hidden: Rc<RefCell<Vec<Vec<[f64; 4]>>>>,
+    pub screens: Rc<RefCell<Vec<Screen>>>,
+    pub focus: Rc<RefCell<Vec<Focus>>>,
 }
 
 /// Fake backends. `target` makes the fake capture report frames from that
@@ -249,6 +273,8 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         plans: capture.plans.clone(),
         opens_during_grab: capture.opens_during_grab.clone(),
         hidden: capture.hidden.clone(),
+        screens: capture.screens.clone(),
+        focus: ax.focus.clone(),
     };
     (
         Backends {

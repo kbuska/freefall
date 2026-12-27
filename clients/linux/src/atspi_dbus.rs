@@ -37,9 +37,17 @@ pub struct DbusSource {
 impl DbusSource {
     /// Connect to the accessibility bus (its address comes from the session
     /// bus), turning toolkit accessibility on for apps that wait for it.
-    /// Called only for Private mode (an element table of the bound target);
-    /// full-screen sessions never connect, so they never switch it on.
+    /// Called for Private mode (an element table of the bound target) and for
+    /// full screen Drive (the role of the focused field, [`focus`]). Sessions
+    /// that only look never connect, so they never switch it on.
+    ///
+    /// [`focus`]: crate::atspi::focus
     pub fn connect() -> Result<DbusSource, String> {
+        Self::connect_within(CALL_TIMEOUT)
+    }
+
+    /// [`DbusSource::connect`] where one application may take only so long.
+    pub fn connect_within(timeout: Duration) -> Result<DbusSource, String> {
         let session = Connection::session().map_err(e)?;
         // org.a11y.Status.IsEnabled = true: GTK4 and Qt only expose their
         // trees once an assistive technology is announced. Best effort.
@@ -64,7 +72,7 @@ impl DbusSource {
             .map_err(e)?;
         let conn = zbus::blocking::connection::Builder::address(address.as_str())
             .map_err(e)?
-            .method_timeout(CALL_TIMEOUT)
+            .method_timeout(timeout)
             .build()
             .map_err(e)?;
         Ok(DbusSource { conn })
@@ -149,6 +157,15 @@ impl Source for DbusSource {
             interfaces,
             extents,
         })
+    }
+
+    fn role_and_states(&mut self, o: &ObjRef) -> Result<(u32, String, Vec<u32>), String> {
+        let (b, p) = (o.bus.as_str(), o.path.as_str());
+        Ok((
+            self.call(b, p, ACCESSIBLE, "GetRole", &())?,
+            self.call(b, p, ACCESSIBLE, "GetRoleName", &())?,
+            self.call(b, p, ACCESSIBLE, "GetState", &())?,
+        ))
     }
 
     fn children(&mut self, o: &ObjRef) -> Result<Vec<ObjRef>, String> {

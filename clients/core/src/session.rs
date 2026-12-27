@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::backend::{AxAction, Backends};
+use crate::backend::{AxAction, Backends, Focus, Frame};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::owner;
@@ -168,6 +168,11 @@ fn leaves_field_then_types(line: &Line) -> bool {
 
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
+/// How much of the screen a click changes when it did more than press a button.
+const MUCH_PERCENT: usize = 4;
+/// After a click or a key, before the focused field is read: the read must
+/// not see the field that had the focus before.
+const FOCUS_SETTLES: Duration = Duration::from_millis(250);
 
 const POINTER_REFUSAL_HINT: &str =
     "Background pointer input refused. Check that the requested point is inside the target window and unobstructed.";
@@ -200,6 +205,21 @@ fn refusal_hint(events: &[plan::PlannedEvent]) -> Option<&'static str> {
     }
 }
 
+/// A captured frame that was not sent yet ([`Client::grab`]).
+pub struct Picture {
+    frame: Frame,
+    plan: privacy::CapturePlan,
+    display: u32,
+    captured: f64,
+}
+
+impl Picture {
+    /// The same pixels.
+    pub fn same_as(&self, other: &Picture) -> bool {
+        self.frame.jpeg == other.frame.jpeg
+    }
+}
+
 pub struct Client<T: Transport> {
     pub cfg: ClientConfig,
     t: T,
@@ -208,6 +228,7 @@ pub struct Client<T: Transport> {
     ids: u64,
     pub session: Option<String>,
     seq: u32,
+    audio_seq: u32,
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
@@ -239,6 +260,14 @@ pub struct Client<T: Transport> {
     /// The last pixel click this client posted, with the frame it was in:
     /// a password field under it has focus for the `type` after it.
     clicked: Option<((i64, i64), Mapping)>,
+    /// The picture sent last, to see whether the screen changed since.
+    last_jpeg: Vec<u8>,
+    last_tiles: Vec<u64>,
+    /// The next confirmed typing was approved because the focused field was
+    /// read, not by the user: the read is repeated right before it runs.
+    read_approved: bool,
+    /// The last input that can move the focus. An app takes a moment to say so.
+    focus_moved: Option<Instant>,
     /// The last element line acted on a password field (`focus #N`,
     /// `press #N`, a confirmed `type #N`).
     secure_focus: bool,
@@ -262,6 +291,7 @@ impl<T: Transport> Client<T> {
             ids: 0,
             session: None,
             seq: 0,
+            audio_seq: 0,
             frames: VecDeque::new(),
             guard,
             tables: VecDeque::new(),
@@ -279,6 +309,10 @@ impl<T: Transport> Client<T> {
             asking: None,
             typing_allowed: false,
             clicked: None,
+            last_jpeg: Vec::new(),
+            last_tiles: Vec::new(),
+            read_approved: false,
+            focus_moved: None,
             secure_focus: false,
             log: Vec::new(),
             said: Vec::new(),
@@ -411,21 +445,36 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
     }
 
-    /// Send a finished push to talk recording (PCM16 mono, [`media::AUDIO_RATE`]).
-    /// The brain transcribes it and starts the task it asks for.
+    /// Send the next part of a push to talk recording (PCM16 mono,
+    /// [`media::AUDIO_RATE`]). The brain does nothing with it that anyone
+    /// could see, apart from live words, before [`Client::end_audio`].
     pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
-        for (seq, chunk) in (1..).zip(pcm.chunks(media::AUDIO_CHUNK_BYTES)) {
+        for chunk in pcm.chunks(media::AUDIO_CHUNK_BYTES) {
+            self.audio_seq += 1;
             self.t
-                .send_binary(media::encode(MediaKind::AudioIn, self.now(), seq, chunk))?;
+                .send_binary(media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, chunk))?;
         }
+        Ok(())
+    }
+
+    /// The recording is complete: the brain starts the task it asks for.
+    pub fn end_audio(&mut self) -> Result<(), String> {
         self.send(ev::INPUT_AUDIO_END, &json!({}))
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
     /// element table (Private mode). Returns whether a frame was sent.
     pub fn capture_once(&mut self) -> Result<bool, String> {
+        match self.grab()? {
+            Some(picture) => self.send_picture(picture).map(|()| true),
+            None => Ok(false),
+        }
+    }
+
+    /// Capture one frame if the scope allows it, and send nothing yet.
+    pub fn grab(&mut self) -> Result<Option<Picture>, String> {
         if self.stopped || self.guard.tripped().is_some() {
-            return Ok(false);
+            return Ok(None);
         }
         // Live layout first (#748): bounds, windows and input must agree
         // with the OS right now, not with startup coordinates.
@@ -437,7 +486,7 @@ impl<T: Transport> Client<T> {
             Ok(p) => p,
             Err(why) => {
                 self.log.push(format!("no frame: {why:?}"));
-                return Ok(false);
+                return Ok(None);
             }
         };
         if self.cfg.hide_password_managers {
@@ -452,8 +501,37 @@ impl<T: Transport> Client<T> {
         if !self.guard.allow(frame.owner, self.b.probe.as_ref()) {
             self.log
                 .push(format!("capture stopped: {}", self.guard.tripped().unwrap_or("guard")));
-            return Ok(false);
+            return Ok(None);
         }
+        Ok(Some(Picture {
+            frame,
+            plan,
+            display,
+            captured,
+        }))
+    }
+
+    /// Whether `picture` shows something else than the frame sent last.
+    pub fn is_new(&self, picture: &Picture) -> bool {
+        picture.frame.jpeg != self.last_jpeg
+    }
+
+    /// Whether much of the screen is different from the frame sent last: more
+    /// than a pressed button, a caret or a few typed letters.
+    pub fn is_much_new(&self, picture: &Picture) -> bool {
+        let (now, before) = (&picture.frame.tiles, &self.last_tiles);
+        let changed = now.iter().zip(before).filter(|(a, b)| a != b).count();
+        now.is_empty() || now.len() != before.len() || changed * 100 >= now.len() * MUCH_PERCENT
+    }
+
+    /// Send a picture from [`Client::grab`], and the target's element table.
+    pub fn send_picture(&mut self, picture: Picture) -> Result<(), String> {
+        let Picture {
+            frame,
+            plan,
+            display,
+            captured,
+        } = picture;
         self.seq += 1;
         let seq = self.seq;
         let size = [frame.width, frame.height];
@@ -485,7 +563,9 @@ impl<T: Transport> Client<T> {
         if let Some(target) = self.binding() {
             self.send_table(target, seq, plan.region, size)?;
         }
-        Ok(true)
+        self.last_jpeg = frame.jpeg;
+        self.last_tiles = frame.tiles;
+        Ok(())
     }
 
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
@@ -606,7 +686,7 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::TaskUpdated(_) | BrainEvent::Transcript(_) | BrainEvent::Other(_) => {}
         }
         Ok(())
     }
@@ -731,13 +811,18 @@ impl<T: Transport> Client<T> {
         // need the yes too; text that leaves the field with Tab and goes on
         // lands in a field this read never saw, so it needs one whatever the
         // focus (found in review).
-        if c.confirmed != Some(true)
+        // A line approved from an earlier read of the field is read again.
+        let by_user = c.confirmed == Some(true) && !(plain_typing(&line) && std::mem::take(&mut self.read_approved));
+        if !by_user
             && (leaves_field_then_types(&line)
                 || (into_focused_field(&line) && !self.may_type_unread(&line) && self.types_into_secure()))
         {
             return Err(privacy::SECURE_FIELD.into());
         }
         let via = self.post(&c.cmd_id, &events, target)?;
+        if !plain_typing(&line) {
+            self.focus_moved = Some(Instant::now());
+        }
         match line {
             Line::Click { x, y, .. } | Line::Double { x, y } => {
                 self.clicked = Some(((x, y), mapping));
@@ -780,19 +865,39 @@ impl<T: Transport> Client<T> {
         self.typing_allowed && self.binding().is_none() && plain_typing(line)
     }
 
+    /// Full screen Drive: the field with the focus says it is an ordinary text
+    /// field. Its role and state are read, never its name or text.
+    pub fn focus_is_plain(&mut self) -> bool {
+        if self.cfg.mode != Mode::Drive || self.binding().is_some() {
+            return false;
+        }
+        if let Some(at) = self.focus_moved {
+            std::thread::sleep(FOCUS_SETTLES.saturating_sub(at.elapsed()));
+        }
+        self.b.ax.focus() == Focus::PlainField
+    }
+
+    /// Yes to the pending question because [`Client::focus_is_plain`]. The
+    /// field is read again when the line runs.
+    pub fn approve_read(&mut self) -> Result<(), String> {
+        self.read_approved = true;
+        self.answer_confirm(true)
+    }
+
     /// Whether keys would land in a password field of the bound target: the
     /// last element line focused one, it has keyboard focus, or the last
     /// click landed in one. Reads roles, frames and focus only (no value).
     /// Fails closed: a read that fails (a timeout, a dead bus) or no frame
     /// to read it for counts as a password field. Without a target nothing
-    /// is read (no other app's tree), so it counts as one too (full screen
-    /// Drive; `may_type_unread` is the user's way past that).
+    /// is listed: only the role of the focused field counts (full screen
+    /// Drive, [`Client::focus_is_plain`]), and one that can't be read is a
+    /// password field too (`may_type_unread` is the user's way past that).
     fn types_into_secure(&mut self) -> bool {
         if self.secure_focus {
             return true;
         }
         let Some(target) = self.binding() else {
-            return true;
+            return !self.focus_is_plain();
         };
         let (clicked, m) = match self.clicked {
             Some((p, m)) => (Some(p), m),

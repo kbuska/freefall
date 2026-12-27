@@ -17,16 +17,23 @@ it would take. Turn on **Click and type for me** and it does them.
 
 ## Clicking and typing
 
-The switch is off every time Freefall starts. While it is on:
+The switch is off every time Freefall starts. A request then ends with the
+plan and two buttons: **Do It** clicks and types for that request only, **Do It
+and Turn On Clicking** also turns the switch on. The switch is in the tray menu
+too, and the sign you see while you talk says which of the two you will get.
+While it is on:
 
 - Freefall's window hides while it works, and comes back for a question and at
   the end. **Meta+Shift+Esc stops it** at any time. Without a key for that,
   the switch stays off.
 - Plasma asks once for the screen **and** for control of the mouse and
   keyboard.
-- It asks before risky steps, and before it types or presses Return, because
-  it can't tell whether a field is a password field. **Allow Typing for This
-  Request** covers plain text until the request ends; Return still asks.
+- It asks before risky steps and before it presses Return. It types without
+  asking when the app says that the field with the focus is an ordinary text
+  field. It asks when that is a password field or the app doesn't say; **Allow
+  Typing for This Request** then covers plain text until the request ends.
+  Firefox says so only when it was opened after Freefall first clicked or
+  typed; Chrome and Chromium don't, so there it asks.
 - `open` starts apps from the application launcher, folders and web links.
 - On Wayland, using your own mouse does not interrupt it. Use the stop key.
 
@@ -55,8 +62,13 @@ can't tell where password fields are on a full screen, so a mark can cover one.
 
 Pick one in the settings under **Voice**:
 
-- **Whisper through OpenRouter** uses the key you saved. Each recording goes
-  to OpenRouter.
+- **OpenRouter, while you talk** uses the key you saved. Your voice goes to
+  OpenRouter as you speak, and your words appear in the sign (Voxtral Mini
+  Transcribe Realtime, $0.008 a minute). OpenRouter's live audio is new and not
+  on for every account. When it is refused or late, the recording goes to
+  Whisper instead, in a pause or when you let go, so a request still works. OpenRouter holds $0.50
+  of your credit while a live connection is open; Freefall closes an unused one
+  after 4 minutes.
 - **Whisper on this computer** downloads a model once (250 MB, or 1.1 GB for
   the more accurate one). Recordings stay here. The first request after a start
   waits while the model loads.
@@ -64,16 +76,25 @@ Pick one in the settings under **Voice**:
 The microphone is open only while you hold the key or the button, for at most
 two minutes, or in hands-free listening, and a sign with a level bar is above all windows for that long.
 Start talking when it says **Listening**: before that, the microphone is still
-turning on. While you talk, Freefall already connects and opens the screen, but
-sends nothing of it before you let go.
+turning on. A Bluetooth headset can take a few seconds to change to its
+microphone; the laptop's own microphone starts at once. While you talk, Freefall already connects and opens the screen.
+
+**Prepare the first step while I talk** (on; in the settings) saves the time
+the model needs. When you pause after a request spoken with Meta+Shift+Space or
+hands-free, the model gets your screen and your words so far, before you let go.
+Its answer only waits: nothing is clicked, typed, opened or shown until you let
+go, or until the longer pause that ends a hands-free request. It is used if
+those were all your words and the screen still looks the same, and thrown away
+if not. So a request can use up to two more model calls. With this off, nothing
+of the screen is sent before you let go.
 
 **Hands-free:** tap the key or the button instead of holding it, and Freefall
 keeps listening. Say what you want and pause for a second: it does that, then
 listens for the next one. Tap again, press the stop key or say "stop listening"
 to end it. It also ends after three minutes without talk. It can't tell your
 voice from others, or from a video, so think of that when **Click and type for
-me** is on. With Whisper through OpenRouter, everything it takes for talk goes
-there.
+me** is on. With voice through OpenRouter, everything it takes for talk goes
+there, while it is said.
 
 **Follow-ups:** Freefall remembers your last six requests and how they went for
 half an hour, so "now close it" or "the second one" makes sense. They go to the
@@ -137,25 +158,61 @@ To remove it: `make kde-uninstall`. Settings and the saved key stay.
 1. Open the settings (the model's name at the top right) and pick **Demo**.
    Ask for anything: it plays a fixed script on a simulated screen.
 2. Pick **OpenRouter** and paste your key, or **This computer** and a model.
-   Ollama needs a model that reads images. For a graphics card with 8 GB,
-   `ollama pull qwen3-vl:4b` (3.3 GB) fits.
+   See "A model on this computer" below.
 3. With **Click and type for me** off, ask for something on your screen.
    Accept the card, then pick the screen in Plasma's own dialog. Turn on its
    option to allow this without asking next time.
+
+## A model on this computer
+
+Freefall sets up [Holo 3.1](https://huggingface.co/Hcompany/Holo-3.1-4B) by H
+Company (Apache 2.0), a small model trained to find controls on a screen. It
+runs in Ollama 0.30 or later:
+
+```bash
+curl -fsSL https://ollama.com/install.sh | sh
+```
+
+Then pick **This computer** in the settings and **Download** under Holo. The
+same from a terminal, in this folder:
+
+```bash
+.venv/bin/freefall local-model install                             # 4B, 3.4 GB
+.venv/bin/freefall local-model install ollama:holo3.1-freefall:9b  # 9B, 6.3 GB
+```
+
+- `ollama ps`, right after a request, must say `100% GPU`. If it does not, the
+  model does not fit the graphics card or the NVIDIA driver is missing, and
+  each step takes many times longer.
+- Ollama unloads a model after 5 minutes. The next request waits for it to load.
+- Holo names the control it wants, and Freefall asks it where that is. Other
+  models give the position at once, but the small ones often give a wrong one.
+- Whisper on this computer runs on the processor, so it does not take memory
+  from the model on the graphics card.
 
 ## Known limits
 
 - On Wayland, password manager windows are **not** hidden from the picture.
   Close them first.
+- A local model that is too big for the graphics card runs partly on the
+  processor and is slow. The settings mark such models and list them last, and
+  Freefall says so once after loading one. "Loading the model into memory"
+  means Ollama is still reading it from the disk.
 - Local models get a smaller screenshot (at most 1280 px wide), because a
-  larger one can take minutes on a small graphics card.
+  larger one can take minutes on a small graphics card. Holo gets the full
+  size (at most 1920 px): with less it misses small controls.
+- Holo is good at one clear step ("choose Dark Style"). It is weak at working
+  out several steps by itself, and at a request that leans on the one before
+  it ("now turn it on"): name the control instead. Asked where something is, it
+  draws a box around it, usually with no written answer.
 - `OLLAMA_API_KEY` and other keys in your shell are not used: only the key
   saved in the app reaches the brain.
 
 ## How it fits together
 
 `Engine` starts the brain (`freefall serve`) on a free loopback port with one
-key and a fresh owner token. For each request `ClientRun` starts
+key and a fresh owner token. It starts with the app, if that asks you nothing
+(a locked KWallet stays locked until your first request). For each request `ClientRun` starts
 `freefall-linux app` (`../README.md`, "For desktop apps"), which asks for
 consent, opens the screen and sends back the steps. `Recorder` holds a push to
 talk recording in memory and `ClientRun` passes it on; the brain transcribes it. The QML in `src/qml` shows

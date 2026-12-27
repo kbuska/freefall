@@ -102,10 +102,51 @@ private Q_SLOTS:
         QCOMPARE(env.value(u"OPENROUTER_API_KEY"_s), made);
         QCOMPARE(env.value(u"FREEFALL_APP_KEYS"_s), u"OPENROUTER_API_KEY"_s);
         QCOMPARE(env.value(u"FREEFALL_OWNER_TOKEN"_s), u"t"_s);
+        // The brain asks the model before the user is done talking only when they want it.
+        QCOMPARE(env.value(u"FREEFALL_PREPARE_EARLY"_s), u"0"_s);
+        QCOMPARE(Engine::environment({.spec = u"a:b"_s, .prepareEarly = true}, u"t"_s).value(u"FREEFALL_PREPARE_EARLY"_s), u"1"_s);
         const auto local = Engine::environment({u"ollama:m"_s, {}, {}}, u"t"_s);
         QVERIFY(local.contains(u"FREEFALL_APP_KEYS"_s) && local.value(u"FREEFALL_APP_KEYS"_s).isEmpty());
         qunsetenv("OPENAI_API_KEY");
         qunsetenv("FREEFALL_OWNER_TOKEN");
+    }
+
+    void theEngineSaysHowALocalModelLoads()
+    {
+        QTemporaryDir dir;
+        Engine engine(script(dir,
+                             "[ \"$FREEFALL_WARM_MODEL\" = 1 ] || exit 1\n"
+                             "echo 'model state: {\"state\": \"loading\"}'\n"
+                             "echo 'model state: {\"state\": \"ready\", \"on_card\": 0.3}'\n"
+                             "echo 'model state: {\"state\": \"ready\"}'\nsleep 5\n"));
+        QSignalSpy loading(&engine, &Engine::modelLoading);
+        QSignalSpy loaded(&engine, &Engine::modelLoaded);
+        engine.ensure({u"ollama:m"_s, {}, {}});
+        QTRY_COMPARE(loaded.count(), 2);
+        QCOMPARE(loading.count(), 1);
+        QCOMPARE(loaded.at(0).first().toDouble(), 0.3);
+        QCOMPARE(loaded.at(1).first().toDouble(), 1.0);
+    }
+
+    void modelsTooBigForTheGraphicsCardComeLastAndSaySo()
+    {
+        const auto list = [](const QByteArray &card) {
+            return ModelList::localModels("{\"servers\":[{\"vendor\":\"ollama\",\"models\":["
+                                          "{\"id\":\"big\",\"spec\":\"ollama:big\",\"vision\":true,\"size\":24000000000},"
+                                          "{\"id\":\"small\",\"spec\":\"ollama:small\",\"vision\":true,\"size\":3300000000}]}],"
+                                          "\"graphics_memory\":" + card + "}");
+        };
+        const auto models = list("8589934592");
+        QCOMPARE(models.first().name, u"small"_s);
+        QVERIFY(!models.first().detail.contains(u"too big"_s));
+        QVERIFY2(models.last().detail.contains(u"too big for your graphics card (8 GB)"_s), qPrintable(models.last().detail));
+        QCOMPARE(list("null").first().name, u"big"_s);
+    }
+
+    void aHeadsetIsToldByItsName()
+    {
+        QVERIFY(Recorder::isBluetooth("bluez_input.AA:BB:CC"));
+        QVERIFY(!Recorder::isBluetooth("alsa_input.pci-0000_00_1f.3"));
     }
 
     void anEngineThatCannotStartSaysWhy()
@@ -152,7 +193,7 @@ private Q_SLOTS:
         QSignalSpy summary(&run, &ClientRun::summarized);
         run.start({.program = script(dir,
                                      "read request\n"
-                                     "echo '{\"event\":\"hello\",\"version\":1}'\n"
+                                     "echo '{\"event\":\"hello\",\"version\":2}'\n"
                                      "echo '{\"event\":\"session\",\"recipients\":[\"OpenRouter\"]}'\n"
                                      "echo '{\"event\":\"state\",\"state\":\"waiting_for_consent\"}'\n"
                                      "read answer\n"
@@ -216,6 +257,37 @@ private Q_SLOTS:
         QCOMPARE(ended.first().first().toString(), u"done"_s);
     }
 
+    void soundGoesOutWhileTheUserTalksAndWordsComeBack()
+    {
+        QTemporaryDir dir;
+        ClientRun run;
+        QSignalSpy words(&run, &ClientRun::words);
+        QSignalSpy heard(&run, &ClientRun::heard);
+        QSignalSpy ended(&run, &ClientRun::ended);
+        run.prepare({.program = script(dir,
+                                       "read first\n"
+                                       "case \"$first\" in *'\"early\":true'*prepare*) ;; *) exit 1 ;; esac\n"
+                                       "read sound\n"
+                                       "case \"$sound\" in *'\"audio\":\"AQI=\"'*sound*) ;; *) exit 1 ;; esac\n"
+                                       "echo '{\"event\":\"hearing\",\"text\":\"open\"}'\n"
+                                       "read request\n"
+                                       "case \"$request\" in *'\"text\":\"\"'*request*) ;; *) exit 1 ;; esac\n"
+                                       "echo '{\"event\":\"heard\",\"text\":\"open downloads\",\"live\":true}'\n"
+                                       "echo '{\"event\":\"ended\",\"outcome\":\"done\",\"message\":\"\"}'\n"),
+                     .brainUrl = {},
+                     .token = {}},
+                    true);
+        run.sound(QByteArrayLiteral("\1\2"));
+        QVERIFY(words.wait(5000));
+        QCOMPARE(words.first().first().toString(), u"open"_s);
+        QCOMPARE(heard.count(), 0);
+        run.request({}, {}); // all of the recording went ahead
+        QVERIFY(ended.wait(5000));
+        QCOMPARE(ended.first().first().toString(), u"done"_s);
+        QCOMPARE(heard.first().at(0).toString(), u"open downloads"_s);
+        QCOMPARE(heard.first().at(1).toBool(), true);
+    }
+
     void earlierRequestsGoAlongUntilTheyAreForgotten()
     {
         QTemporaryDir dir;
@@ -264,6 +336,29 @@ private Q_SLOTS:
         QTRY_VERIFY(model.ready() && !model.downloading());
         model.remove();
         QTRY_COMPARE(model.problem(), u"it is in use"_s);
+        QVERIFY(model.ready());
+    }
+
+    void theModelForClickingHasItsOwnCommandAndSaysWhenItIsThere()
+    {
+        QTemporaryDir dir;
+        SpeechModel model(script(dir,
+                                 "case \"$1 $2 $3\" in\n"
+                                 "'local-model status ') echo 'ollama:h:4b ready'; echo 'ollama:h:9b missing' ;;\n"
+                                 "'local-model install ollama:h:9b') echo 'progress 0.50'; echo ready ;;\n"
+                                 "*) exit 1 ;; esac\n"),
+                          u"local-model"_s);
+        QSignalSpy changed(&model, &SpeechModel::changed);
+        QSignalSpy installed(&model, &SpeechModel::installed);
+        model.setSpec(u"ollama:h:4b"_s);
+        QTRY_VERIFY(model.ready());
+        changed.clear();
+        model.setSpec(u"ollama:h:9b"_s);
+        QTRY_VERIFY(changed.count() >= 3);
+        QVERIFY(!model.ready());
+        QCOMPARE(installed.count(), 0); // being there already is not news
+        model.download();
+        QTRY_COMPARE(installed.count(), 1);
         QVERIFY(model.ready());
     }
 

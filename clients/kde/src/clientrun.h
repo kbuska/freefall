@@ -34,7 +34,12 @@ public:
     void start(const Options &options, const QString &text, const QByteArray &recording = {});
     /// The same in two parts: the client gets ready while the user talks, and
     /// sends nothing of the screen before request().
-    void prepare(const Options &options);
+    /// With `early`, the brain sees the screen meanwhile, for a first step that
+    /// is ready sooner. It still does nothing before request().
+    void prepare(const Options &options, bool early = false);
+    /// The next part of the recording, between prepare() and request(), which
+    /// then takes the rest of it.
+    void sound(const QByteArray &part);
     void request(const QString &text, const QByteArray &recording = {});
     /// Earlier requests and how they went, for the requests from now on.
     void setEarlier(const QString &earlier);
@@ -52,8 +57,10 @@ public:
 Q_SIGNALS:
     void session(const QStringList &recipients, const QString &provider);
     void stateChanged(const QString &state);
-    /// What the recording said.
-    void heard(const QString &text);
+    /// What the user said so far, while they talk.
+    void words(const QString &text);
+    /// What the recording said. `live`: it was heard while they talked.
+    void heard(const QString &text, bool live);
     void step(const QString &line, bool ok, const QString &error);
     /// The user must answer before `summary` runs. `typing`: it types text
     /// into a field that nothing could read, maybe a password field.

@@ -14,7 +14,9 @@
 //! - Hidden subtrees (no SHOWING state) are skipped, and the walk is capped.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
+use freefall_client_core::backend::Focus;
 use freefall_client_core::privacy::{AxNode, ProcessProbe, SECURE_ROLE, TargetBinding};
 
 /// AT-SPI role name (Accessible.GetRoleName) to a normalized role. The second
@@ -64,6 +66,7 @@ fn is_dialog_name(role_name: &str) -> bool {
 
 /// AtspiStateType bits used here.
 pub mod state {
+    pub const ACTIVE: u32 = 1;
     pub const ENABLED: u32 = 8;
     pub const FOCUSED: u32 = 12;
     pub const SENSITIVE: u32 = 24;
@@ -169,6 +172,10 @@ pub trait Source {
     fn pid(&mut self, bus: &str) -> Option<u32>;
     fn info(&mut self, obj: &ObjRef) -> Result<NodeInfo, String>;
     fn children(&mut self, obj: &ObjRef) -> Result<Vec<ObjRef>, String>;
+    /// The role and states only: what finding the focus needs.
+    fn role_and_states(&mut self, obj: &ObjRef) -> Result<(u32, String, Vec<u32>), String> {
+        self.info(obj).map(|i| (i.role, i.role_name, i.states))
+    }
     /// Text interface contents, at most `max` characters.
     fn text(&mut self, obj: &ObjRef, max: i32) -> Option<String>;
     /// Application name (the root accessible's Name), for `--private`.
@@ -378,6 +385,79 @@ pub fn read_tree(
         }
     }
     Ok((roots, w.listed))
+}
+
+/// How long finding the focus may take: the user waits, and a question
+/// instead costs them more than this.
+pub const FOCUS_WITHIN: Duration = Duration::from_millis(700);
+
+/// What has the focus in the window in front, for full screen sessions that
+/// have no target. Roles and states only: no name, no text. An ordinary
+/// field counts only when everything about it is clear: one window is active,
+/// one object in it has the focus, and the whole window was read in time.
+pub fn focus(src: &mut dyn Source, within: Duration) -> Focus {
+    let until = Instant::now() + within;
+    match focused_roles(src, until) {
+        Some(roles) if roles == [("field", false)] => Focus::PlainField,
+        _ => Focus::Unknown,
+    }
+}
+
+/// The roles of the innermost focused objects; None: not everything was read.
+fn focused_roles(src: &mut dyn Source, until: Instant) -> Option<Vec<(&'static str, bool)>> {
+    let mut front = Vec::new();
+    for app in src.apps().ok()? {
+        // An application that does not answer may be the one in front; then
+        // no window is found and the answer is unknown.
+        for window in src.children(&app).unwrap_or_default() {
+            if Instant::now() >= until {
+                return None;
+            }
+            if let Ok((_, _, states)) = src.role_and_states(&window)
+                && has_state(&states, state::ACTIVE)
+            {
+                front.push(window);
+            }
+        }
+    }
+    let [window] = front.as_slice() else { return None };
+    let mut found = Vec::new();
+    let mut nodes = 0;
+    focus_below(src, window, 0, until, &mut nodes, &mut found)?;
+    Some(found)
+}
+
+/// Whether something at or below `obj` has the focus, with its role in `found`.
+fn focus_below(
+    src: &mut dyn Source,
+    obj: &ObjRef,
+    depth: usize,
+    until: Instant,
+    nodes: &mut usize,
+    found: &mut Vec<(&'static str, bool)>,
+) -> Option<()> {
+    *nodes += 1;
+    if depth > MAX_DEPTH || *nodes > MAX_NODES || Instant::now() >= until {
+        return None;
+    }
+    let (number, name, states) = src.role_and_states(obj).ok()?;
+    if !has_state(&states, state::SHOWING) {
+        return Some(());
+    }
+    let (kind, secure) = role(&name);
+    let secure = secure || number == ROLE_PASSWORD_TEXT;
+    let before = found.len();
+    // A field's own children (its text, its icons) take no focus of their own,
+    // and a password field's are never asked for.
+    if !secure && kind != "field" {
+        for child in src.children(obj).ok()? {
+            focus_below(src, &child, depth + 1, until, nodes, found)?;
+        }
+    }
+    if found.len() == before && has_state(&states, state::FOCUSED) {
+        found.push((kind, secure));
+    }
+    Some(())
 }
 
 /// The listed object an element of the table refers to (same role, title,
@@ -750,6 +830,30 @@ pub mod tests {
         fn start_time(&self, pid: u32) -> Option<u64> {
             self.0.get(&pid).copied()
         }
+    }
+
+    #[test]
+    fn the_focus_is_a_plain_field_only_when_all_is_clear() {
+        let set = |b: &mut FakeBus, path: &str, bits: &[u32]| {
+            let states = &mut b.nodes.get_mut(&obj(":1.5", path)).unwrap().0.states;
+            states[0] = showing()[0] | bits.iter().fold(0, |all, bit| all | 1 << bit);
+        };
+        let ask = |b: &mut FakeBus| focus(b, FOCUS_WITHIN);
+        let mut b = FakeBus::fixture();
+        assert_eq!(ask(&mut b), Focus::Unknown, "no window is in front");
+        set(&mut b, "/w", &[state::ACTIVE]);
+        assert_eq!(ask(&mut b), Focus::Unknown, "nothing has the focus");
+        set(&mut b, "/name", &[state::FOCUSED]);
+        assert_eq!(ask(&mut b), Focus::PlainField);
+        assert!(b.text_reads.is_empty(), "no text is read");
+        assert_eq!(focus(&mut b, Duration::ZERO), Focus::Unknown, "no time to read it all");
+        set(&mut b, "/pw", &[state::FOCUSED]);
+        assert_eq!(ask(&mut b), Focus::Unknown, "two say so");
+        set(&mut b, "/name", &[]);
+        assert_eq!(ask(&mut b), Focus::Unknown, "a password field");
+        set(&mut b, "/pw", &[]);
+        set(&mut b, "/go", &[state::FOCUSED]);
+        assert_eq!(ask(&mut b), Focus::Unknown, "a button");
     }
 
     #[test]

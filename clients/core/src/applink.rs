@@ -13,20 +13,25 @@
 //! ```text
 //! {"type":"request","text":"open the downloads folder"}
 //! {"type":"request","audio":"<base64 of PCM16, mono, 24 kHz>"}
-//! {"type":"prepare"}
+//! {"type":"prepare","early":false}
+//! {"type":"sound","audio":"<the next part of the recording, same format>"}
 //! {"type":"consent","accept":true}
 //! {"type":"confirm","id":"...","approve":true,"allow_typing":false}
 //! {"type":"stop"}
 //! ```
 //!
 //! Client to app (`event` names the kind, the full list is in
-//! `clients/README.md`): `hello`, `session`, `state`, `heard`, `step`,
-//! `confirm`, `say`, `note`, `error`, `draw`, `summary`,
+//! `clients/README.md`): `hello`, `session`, `state`, `hearing`, `heard`,
+//! `step`, `confirm`, `say`, `note`, `error`, `draw`, `summary`,
 //! `ended`. `ended` is always the last line.
 //!
 //! `prepare` may come first, when the user starts to talk: the client asks for
 //! consent and opens the screen, says `ready`, and sends nothing of it before
-//! the `request` follows.
+//! the `request` follows. `sound` then passes the recording on while the user
+//! still talks, and the `request` carries only the rest of it. With `early`,
+//! pictures of the screen go to the brain meanwhile too, so it can ask the
+//! model in a pause. Nothing is clicked, typed or opened before the `request`:
+//! the brain has no task until then.
 //!
 //! `--mode drive` clicks and types for real. An app passes it only while the
 //! user has turned that on, and shows its Stop button or shortcut meanwhile.
@@ -40,7 +45,7 @@
 //! the user is there to check it. An app shows them and must not log them.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::BufRead;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -59,14 +64,14 @@ use crate::lines;
 use crate::owner;
 use crate::privacy;
 use crate::privacy::{CaptureScope, TargetBinding};
-use crate::protocol::{BrainEvent, Mode, SessionCreated};
+use crate::protocol::{BrainEvent, LiveTranscript, Mode, SessionCreated};
 use crate::runner::{Args, REFUSED_REQUEST};
 use crate::safety::{ConfirmPolicy, UserEvent, UserEventKind};
-use crate::session::{Client, ClientConfig, Opener, UserMonitor, plain_typing};
-use crate::transport::WsTransport;
+use crate::session::{Client, ClientConfig, Opener, Picture, UserMonitor, plain_typing};
+use crate::transport::{Transport, WsTransport};
 
 /// The version of this line protocol, in `hello`.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// One line to the app.
 pub type Event = Value;
@@ -92,8 +97,19 @@ pub enum Control {
         #[serde(default)]
         earlier: String,
     },
-    /// A request follows: get ready for it.
-    Prepare,
+    /// A request follows: get ready for it. `early`: let the brain see the
+    /// screen while the user talks.
+    Prepare {
+        #[serde(default)]
+        early: bool,
+        /// As in the request, for what the brain asks the model before it.
+        #[serde(default)]
+        earlier: String,
+    },
+    /// After `prepare`: the next part of the recording.
+    Sound {
+        audio: String,
+    },
     Consent {
         accept: bool,
     },
@@ -170,14 +186,19 @@ enum Request {
     Audio(Vec<u8>),
 }
 
+fn samples(audio: &str) -> Result<Vec<u8>, String> {
+    match BASE64.decode(audio.as_bytes()) {
+        Ok(pcm) if pcm.len() % 2 == 0 => Ok(pcm),
+        _ => Err("the recording is not base64 of 16-bit samples".into()),
+    }
+}
+
 impl Request {
-    fn new(text: String, audio: &str) -> Result<Request, String> {
-        match (text.trim().is_empty(), audio.is_empty()) {
+    /// `sounded`: part of the recording went ahead, so the rest may be empty.
+    fn new(text: String, audio: &str, sounded: bool) -> Result<Request, String> {
+        match (text.trim().is_empty(), audio.is_empty() && !sounded) {
             (false, true) => Ok(Request::Text(text)),
-            (true, false) => match BASE64.decode(audio.as_bytes()) {
-                Ok(pcm) if pcm.len() % 2 == 0 => Ok(Request::Audio(pcm)),
-                _ => Err("the recording is not base64 of 16-bit samples".into()),
-            },
+            (true, false) => samples(audio).map(Request::Audio),
             _ => Err("the first line must be a request with text or audio".into()),
         }
     }
@@ -192,6 +213,8 @@ struct Inbox {
     answer: RefCell<Option<(String, bool, bool)>>,
     /// The request that came after `prepare`: text, audio, earlier.
     request: RefCell<Option<(String, String, String)>>,
+    /// Parts of the recording that did not go to the brain yet.
+    sound: RefCell<VecDeque<String>>,
 }
 
 impl Inbox {
@@ -212,6 +235,7 @@ impl Inbox {
             match self.wait() {
                 Control::Consent { accept } => return accept,
                 Control::Request { text, audio, earlier } => self.keep(text, audio, earlier),
+                Control::Sound { audio } => self.sound.borrow_mut().push_back(audio),
                 _ => return false,
             }
         }
@@ -232,6 +256,7 @@ impl Inbox {
                     allow_typing,
                 }) => *self.answer.borrow_mut() = Some((id, approve, allow_typing)),
                 Ok(Control::Request { text, audio, earlier }) => self.keep(text, audio, earlier),
+                Ok(Control::Sound { audio }) => self.sound.borrow_mut().push_back(audio),
                 Ok(_) => {} // a late answer
                 Err(TryRecvError::Empty) => break,
             }
@@ -263,6 +288,7 @@ pub fn serve(
         stopped: Cell::new(false),
         answer: RefCell::default(),
         request: RefCell::default(),
+        sound: RefCell::default(),
     });
     emit(
         &out,
@@ -288,9 +314,15 @@ fn run(
     consent_file: Option<PathBuf>,
     open: impl FnOnce() -> Result<Opened, String>,
 ) -> Result<Outcome, String> {
+    let mut early = false;
+    let mut known = String::new(); // the earlier requests the brain has
     let request = match inbox.wait() {
-        Control::Request { text, audio, earlier } => Some((Request::new(text, &audio)?, earlier)),
-        Control::Prepare => None,
+        Control::Request { text, audio, earlier } => Some((Request::new(text, &audio, false)?, earlier)),
+        Control::Prepare { early: e, earlier } => {
+            early = e;
+            known = earlier;
+            None
+        }
         Control::Stop => return Ok(Outcome::Stopped),
         _ => return Err("the first line must be a request".into()),
     };
@@ -373,14 +405,17 @@ fn run(
     let (request, earlier) = match request {
         Some(request) => request,
         None => {
+            if !known.trim().is_empty() {
+                c.send_memory(&known)?;
+            }
             emit(out, json!({"event": "state", "state": "ready"}));
-            match wait_for_request(&mut c, inbox)? {
+            match wait_for_request(&mut c, inbox, out, early)? {
                 Some(request) => request,
                 None => return Ok(Outcome::Stopped),
             }
         }
     };
-    if !earlier.trim().is_empty() {
+    if !earlier.trim().is_empty() && earlier != known {
         c.send_memory(&earlier)?;
     }
     let outcome = work(&mut c, a, &request, inbox, out);
@@ -389,17 +424,42 @@ fn run(
 }
 
 /// The request a `prepare` announced, or None when the user stops instead. The
-/// session is kept alive meanwhile, and no frame is sent.
-fn wait_for_request(c: &mut Client<WsTransport>, inbox: &Inbox) -> Result<Option<(Request, String)>, String> {
+/// session is kept alive meanwhile, and the recording goes to the brain as it
+/// comes. A frame goes too only with `early`, once there is sound.
+fn wait_for_request(
+    c: &mut Client<WsTransport>,
+    inbox: &Inbox,
+    out: &Out,
+    early: bool,
+) -> Result<Option<(Request, String)>, String> {
+    let mut sounded = false;
+    let mut last_frame: Option<Instant> = None;
     loop {
         c.poll_user()?;
         if c.stopped() {
             return Ok(None);
         }
-        if let Some((text, audio, earlier)) = inbox.request.take() {
-            return Request::new(text, &audio).map(|request| Some((request, earlier)));
+        for audio in inbox.sound.take() {
+            c.send_audio(&samples(&audio)?)?;
+            sounded = true;
         }
-        c.pump(Duration::from_millis(20))?;
+        if let Some((text, audio, earlier)) = inbox.request.take() {
+            return Request::new(text, &audio, sounded).map(|request| Some((request, earlier)));
+        }
+        if early && sounded && last_frame.is_none_or(|t| t.elapsed() >= FRAME_EVERY) {
+            c.capture_once()?;
+            last_frame = Some(Instant::now());
+        }
+        if let Some(BrainEvent::Transcript(words)) = c.pump(Duration::from_millis(20))? {
+            hearing(&words, out);
+        }
+    }
+}
+
+/// The words so far, while the user talks or right after.
+fn hearing(words: &LiveTranscript, out: &Out) {
+    if words.role == "user" && !words.text.is_empty() {
+        emit(out, json!({"event": "hearing", "text": words.text}));
     }
 }
 
@@ -553,6 +613,10 @@ fn confirm(
         c.answer_confirm(true)?;
         return Ok(false);
     }
+    if unread && q.id.is_none() && c.focus_is_plain() {
+        c.approve_read()?;
+        return Ok(false);
+    }
     if q.id.as_ref() != Some(&r.confirm_id) {
         q.id = Some(r.confirm_id.clone());
         q.until = Instant::now() + Duration::from_secs_f64(r.countdown_s.clamp(0.0, 600.0));
@@ -598,6 +662,64 @@ impl Question {
     }
 }
 
+/// After an action: the next frame should show what it did, soon, but not the
+/// moment in between (a button still pressed, a menu half open). So the
+/// screen is looked at often, and sent once it changed and came to rest.
+struct Effect {
+    since: Instant,
+    looked: Instant,
+    /// The screen as it was at the last look, and since when it is different.
+    changed: Option<(Picture, Instant)>,
+}
+
+/// How often it looks, and how long a screen that never rests may move.
+const LOOK_EVERY: Duration = Duration::from_millis(50);
+const REST_WITHIN: Duration = Duration::from_millis(400);
+/// A small change can be only the button that was clicked: what it does may
+/// still come, so the first of these is given that long.
+const SMALL_AFTER: Duration = Duration::from_millis(350);
+/// Nothing changed for this long: back to a frame now and then.
+const EFFECT_WITHIN: Duration = Duration::from_millis(1500);
+
+impl Effect {
+    fn new() -> Effect {
+        let now = Instant::now();
+        Effect {
+            since: now,
+            looked: now,
+            changed: None,
+        }
+    }
+
+    /// Look at the screen when it is time. True: a frame was sent.
+    fn look<T: Transport>(&mut self, c: &mut Client<T>) -> Result<bool, String> {
+        if self.looked.elapsed() < LOOK_EVERY {
+            return Ok(false);
+        }
+        self.looked = Instant::now();
+        let Some(now) = c.grab()? else { return Ok(false) };
+        let (before, since) = match self.changed.take() {
+            Some(changed) => changed,
+            None if c.is_new(&now) => {
+                self.changed = Some((now, Instant::now()));
+                return Ok(false);
+            }
+            None => return Ok(false),
+        };
+        let rests = now.same_as(&before) && (c.is_much_new(&now) || self.since.elapsed() >= SMALL_AFTER);
+        if rests || since.elapsed() >= REST_WITHIN {
+            c.send_picture(now)?;
+            return Ok(true);
+        }
+        self.changed = Some((now, since));
+        Ok(false)
+    }
+
+    fn over(&self) -> bool {
+        self.changed.is_none() && self.since.elapsed() >= EFFECT_WITHIN
+    }
+}
+
 fn work(c: &mut Client<WsTransport>, a: &Args, request: &Request, inbox: &Inbox, out: &Out) -> Result<Outcome, String> {
     let mut budget = Duration::from_secs(a.seconds);
     let start = Instant::now();
@@ -612,6 +734,7 @@ fn work(c: &mut Client<WsTransport>, a: &Args, request: &Request, inbox: &Inbox,
     c.capture_once()?;
     // A recording is no request until the brain says what it heard.
     let mut transcribing = matches!(request, Request::Audio(_));
+    let mut live = false;
     match request {
         Request::Text(text) => {
             c.send_text(text)?;
@@ -619,10 +742,12 @@ fn work(c: &mut Client<WsTransport>, a: &Args, request: &Request, inbox: &Inbox,
         }
         Request::Audio(pcm) => {
             c.send_audio(pcm)?;
+            c.end_audio()?;
             emit(out, json!({"event": "state", "state": "transcribing"}));
         }
     }
     let mut last_frame = Instant::now();
+    let mut effect: Option<Effect> = None;
     let outcome = loop {
         let left = budget.saturating_sub(start.elapsed());
         if left.is_zero() {
@@ -633,7 +758,16 @@ fn work(c: &mut Client<WsTransport>, a: &Args, request: &Request, inbox: &Inbox,
             break Outcome::Stopped;
         }
         let turn = Instant::now();
-        let event = c.pump(left.min(Duration::from_millis(100)))?;
+        let done = c.results.len();
+        let patience = if effect.is_some() {
+            LOOK_EVERY
+        } else {
+            Duration::from_millis(100)
+        };
+        let event = c.pump(left.min(patience))?;
+        if !a.mode.posts_nothing() && c.results[done..].iter().any(|r| r.ok) {
+            effect = Some(Effect::new());
+        }
         if let Some(BrainEvent::Commands(batch)) = &event {
             let new = batch.cmds.iter().map(|w| (w.cmd_id.clone(), w.line.clone()));
             told.lines.extend(new);
@@ -646,8 +780,12 @@ fn work(c: &mut Client<WsTransport>, a: &Args, request: &Request, inbox: &Inbox,
             match &event {
                 Some(BrainEvent::TaskUpdated(t)) => {
                     transcribing = false;
-                    emit(out, json!({"event": "heard", "text": t.title}));
+                    emit(out, json!({"event": "heard", "text": t.title, "live": live}));
                     emit(out, json!({"event": "state", "state": "thinking"}));
+                }
+                Some(BrainEvent::Transcript(words)) => {
+                    live |= words.is_final && words.role == "user";
+                    hearing(words, out);
                 }
                 // The user said a stop word: the brain stopped and has no task.
                 Some(BrainEvent::Label(l)) if l.label == "Paused" => break Outcome::Stopped,
@@ -680,6 +818,19 @@ fn work(c: &mut Client<WsTransport>, a: &Args, request: &Request, inbox: &Inbox,
             budget += turn.elapsed();
             continue;
         }
+        if let Some(e) = &mut effect {
+            if e.look(c)? {
+                last_frame = Instant::now();
+                effect = None;
+                continue;
+            }
+            if e.changed.is_some() {
+                continue; // it is sent when it rests
+            }
+            if e.over() {
+                effect = None;
+            }
+        }
         if last_frame.elapsed() >= frame_every {
             c.capture_once()?;
             last_frame = Instant::now();
@@ -700,9 +851,11 @@ fn summary(notes: &Value) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fakes;
     use crate::media::{self, MediaKind};
     use crate::protocol::{encode, ev};
     use crate::runner::{FAKE_TARGET, parse_args};
+    use crate::transport::mem_pair;
     use std::sync::mpsc::channel;
     use std::thread::JoinHandle;
     use tungstenite::Message;
@@ -793,6 +946,21 @@ mod tests {
     /// Serve one run whose app sends `controls`, and stays (`stay`) or
     /// closes its end after them.
     fn served(replies: Vec<(&'static str, Value)>, controls: &[&str], file: Option<PathBuf>, stay: bool) -> Served {
+        served_with(replies, controls, file, stay, None)
+    }
+
+    /// The user cancels half a second after the last of `controls`.
+    fn served_then_stopped(controls: &[&str], file: Option<PathBuf>) -> Served {
+        served_with(vec![], controls, file, true, Some(Duration::from_millis(500)))
+    }
+
+    fn served_with(
+        replies: Vec<(&'static str, Value)>,
+        controls: &[&str],
+        file: Option<PathBuf>,
+        stay: bool,
+        stop: Option<Duration>,
+    ) -> Served {
         let (url, stub) = brain(created(), replies);
         let args: Vec<String> = ["--brain", &url, "--seconds", "5"].map(String::from).to_vec();
         let mut a = parse_args(&args).unwrap();
@@ -804,8 +972,16 @@ mod tests {
                 tx.send(serde_json::from_str(line).unwrap()).unwrap();
             }
         } else {
-            read_controls(controls.join("\n").as_bytes(), tx);
+            read_controls(controls.join("\n").as_bytes(), tx.clone());
         }
+        if let Some(after) = stop {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(after);
+                tx.send(Control::Stop)
+            });
+        }
+        drop(tx);
         let events = Rc::new(RefCell::new(Vec::new()));
         let log = events.clone();
         let opened = Rc::new(Cell::new(false));
@@ -964,6 +1140,71 @@ mod tests {
     }
 
     #[test]
+    fn the_recording_goes_ahead_while_the_user_talks_and_the_request_has_the_rest() {
+        let file = consent_file("sound");
+        let sound = |pcm: &[u8]| json!({"type": "sound", "audio": BASE64.encode(pcm)}).to_string();
+        let rest = |pcm: &[u8]| json!({"type": "request", "audio": BASE64.encode(pcm)}).to_string();
+        let words = |text: &str, end: bool| (ev::LIVE_TRANSCRIPT, json!({"role": "user", "text": text, "final": end}));
+        let active = json!({"task_id": 1, "state": "active", "title": "open the settings"});
+        let replies = || {
+            vec![
+                words("open the", false),
+                words("open the settings", true),
+                (ev::TASK_UPDATED, active.clone()),
+                done(),
+            ]
+        };
+        const PREPARE: &str = r#"{"type":"prepare","early":true}"#;
+        // It may come before the answer about the recipients, and waits for it.
+        let (one, two) = (sound(&[1, 0]), sound(&[2, 0]));
+        let no = served(replies(), &[PREPARE, &one, NO], Some(file.clone()), true);
+        assert_eq!((no.outcome, no.audio.len()), (Outcome::Declined, 0));
+        let yes = served(
+            replies(),
+            &[PREPARE, &one, YES, &two, &rest(&[3, 0])],
+            Some(file.clone()),
+            true,
+        );
+        assert_eq!(yes.outcome, Outcome::Done, "{:?}", yes.events);
+        assert_eq!(yes.audio, [1, 0, 2, 0, 3, 0]);
+        assert_eq!(yes.named("hearing")[0]["text"], "open the");
+        assert_eq!(yes.named("heard")[0]["live"], true);
+        // All of it may have gone ahead. Without sound, that is no request.
+        let all = served(replies(), &[PREPARE, &one, &rest(&[])], Some(file.clone()), true);
+        assert_eq!((all.outcome, &all.audio[..]), (Outcome::Done, &[1, 0][..]));
+        for bad in [
+            &[PREPARE, &rest(&[])][..],
+            &[PREPARE, r#"{"type":"sound","audio":"AA=="}"#],
+        ] {
+            let s = served(vec![], bad, Some(file.clone()), true);
+            assert!(matches!(s.outcome, Outcome::Failed(_)), "{bad:?}");
+        }
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn the_brain_sees_the_screen_early_only_when_the_app_says_so_and_the_user_talks() {
+        let file = consent_file("early");
+        let sound = json!({"type": "sound", "audio": BASE64.encode(&[1, 0])}).to_string();
+        let _ = served(vec![done()], &[REQUEST, YES], Some(file.clone()), true); // the yes is kept
+        let frames = |early: bool, talks: bool| {
+            let prepare = json!({"type": "prepare", "early": early}).to_string();
+            let mut controls = vec![prepare.as_str()];
+            if talks {
+                controls.push(&sound);
+            }
+            let s = served_then_stopped(&controls, Some(file.clone()));
+            assert_eq!(s.outcome, Outcome::Stopped, "{:?}", s.events);
+            s.frames[1]
+        };
+        assert_eq!(
+            (frames(true, true), frames(true, false), frames(false, true)),
+            (1, 0, 0)
+        );
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
     fn earlier_requests_go_along_only_when_the_app_sends_them() {
         let file = consent_file("earlier");
         let long = format!(
@@ -979,6 +1220,11 @@ mod tests {
             assert_eq!(s.outcome, Outcome::Done, "{:?}", s.events);
             assert_eq!(s.earlier, vec!["é".repeat(2000)]);
         }
+        // With `prepare`, the brain has them before the request, and once.
+        let prepare = r#"{"type":"prepare","earlier":"opened it"}"#;
+        let request = r#"{"type":"request","text":"close it","earlier":"opened it"}"#;
+        let s = served(vec![done()], &[prepare, request], Some(file.clone()), true);
+        assert_eq!(s.earlier, ["opened it"]);
         let s = served(vec![done()], &[REQUEST, YES], Some(file.clone()), true);
         assert!(s.earlier.is_empty());
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
@@ -1086,6 +1332,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 
+    /// How long until the effect of an action was sent, when each look at the
+    /// screen sees the next of `screens` (picture, tiles).
+    fn effect_sent_after(screens: &[(u8, [u64; 100])]) -> Option<Duration> {
+        let (client_end, mut brain) = mem_pair();
+        let (backends, h) = fakes::backends(None);
+        brain
+            .send_text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created()))
+            .unwrap();
+        let mut c = Client::new(ClientConfig::new("test"), client_end, backends);
+        c.start(Duration::from_secs(1)).unwrap();
+        *h.screens.borrow_mut() = screens.iter().map(|(p, t)| (vec![*p], t.to_vec())).collect();
+        assert!(c.capture_once().unwrap());
+        let mut effect = Effect::new();
+        while !effect.over() {
+            if effect.look(&mut c).unwrap() {
+                return Some(effect.since.elapsed());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        None
+    }
+
+    #[test]
+    fn what_an_action_did_is_sent_once_the_screen_rests() {
+        let (old, new) = ([0; 100], [1; 100]);
+        let mut button = old;
+        button[0] = 1;
+        assert_eq!(effect_sent_after(&[(0, old)]), None, "nothing changed");
+
+        let window = effect_sent_after(&[(0, old), (0, old), (1, new), (2, new), (2, new)]).unwrap();
+        assert!(window < SMALL_AFTER, "a new window is sent when it rests: {window:?}");
+
+        let click = effect_sent_after(&[(0, old), (1, button)]).unwrap();
+        assert!(click >= SMALL_AFTER, "a pressed button may not be all: {click:?}");
+
+        let moving: Vec<_> = (0..60).map(|i| (i, [u64::from(i); 100])).collect();
+        let moving = effect_sent_after(&moving).unwrap();
+        assert!(moving >= REST_WITHIN && moving < EFFECT_WITHIN, "a video: {moving:?}");
+    }
+
     #[test]
     fn typing_allowed_for_the_request_covers_plain_typing_only() {
         let ask = |id: &str, summary: &str| {
@@ -1114,6 +1400,7 @@ mod tests {
             stopped: Cell::new(false),
             answer: RefCell::default(),
             request: RefCell::default(),
+            sound: RefCell::default(),
         });
         let mut monitor = user_monitor(inbox, Box::new(Vec::new));
         assert!(monitor().is_empty());
