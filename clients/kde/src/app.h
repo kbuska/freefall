@@ -41,6 +41,9 @@ class App : public QObject
     /// The choices for it: `text` and `value`.
     Q_PROPERTY(QVariantList languages READ languages CONSTANT)
     Q_PROPERTY(SpeechModel *speechModel READ speechModel CONSTANT)
+    /// The model for clicking that Freefall can set up in Ollama, and which one.
+    Q_PROPERTY(SpeechModel *screenModel READ screenModel CONSTANT)
+    Q_PROPERTY(QString screenModelSpec READ screenModelSpec WRITE setScreenModelSpec NOTIFY choiceChanged)
     Q_PROPERTY(QString talkShortcut READ talkShortcut NOTIFY voiceChanged)
     /// The microphone is open.
     Q_PROPERTY(bool listening READ listening NOTIFY listeningChanged)
@@ -95,6 +98,9 @@ public:
     void setLanguage(const QString &code);
     QVariantList languages() const;
     SpeechModel *speechModel();
+    SpeechModel *screenModel();
+    QString screenModelSpec() const;
+    void setScreenModelSpec(const QString &spec);
     QString talkShortcut() const;
     void setTalkShortcut(const QString &keys);
     bool listening() const;
@@ -190,6 +196,7 @@ private:
     Messages m_messages;
     ModelList m_models;
     SpeechModel m_speechModel;
+    SpeechModel m_screenModel;
     Recorder m_recorder;
     Provider m_provider = OpenRouter;
     State m_state = State::Idle;

@@ -206,6 +206,29 @@ private Q_SLOTS:
         QVERIFY(model.ready());
     }
 
+    void theModelForClickingHasItsOwnCommandAndSaysWhenItIsThere()
+    {
+        QTemporaryDir dir;
+        SpeechModel model(script(dir,
+                                 "case \"$1 $2 $3\" in\n"
+                                 "'local-model status ') echo 'ollama:h:4b ready'; echo 'ollama:h:9b missing' ;;\n"
+                                 "'local-model install ollama:h:9b') echo 'progress 0.50'; echo ready ;;\n"
+                                 "*) exit 1 ;; esac\n"),
+                          u"local-model"_s);
+        QSignalSpy changed(&model, &SpeechModel::changed);
+        QSignalSpy installed(&model, &SpeechModel::installed);
+        model.setSpec(u"ollama:h:4b"_s);
+        QTRY_VERIFY(model.ready());
+        changed.clear();
+        model.setSpec(u"ollama:h:9b"_s);
+        QTRY_VERIFY(changed.count() >= 3);
+        QVERIFY(!model.ready());
+        QCOMPARE(installed.count(), 0); // being there already is not news
+        model.download();
+        QTRY_COMPARE(installed.count(), 1);
+        QVERIFY(model.ready());
+    }
+
     void aQuestionGoesOutWithItsAnswer()
     {
         QTemporaryDir dir;

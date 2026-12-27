@@ -1620,6 +1620,13 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"],
     )
     speech.set_defaults(func=cmd_speech_model)
+    from .local_setup import DEFAULT, MODELS
+
+    local = sub.add_parser("local-model", help="a model that works the screen, in Ollama: set up, check or remove it")
+    local.add_argument("action", choices=["install", "status", "remove"])
+    local.add_argument("model", nargs="?", default=DEFAULT, choices=list(MODELS))
+    local.add_argument("--config", help="TOML config path")
+    local.set_defaults(func=cmd_local_model)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
     mcp.set_defaults(func=cmd_mcp)
@@ -1978,6 +1985,37 @@ def cmd_speech_model(args):
         print(f"error {exc}", flush=True)
         return 1
     print("ready", flush=True)
+    return 0
+
+
+def cmd_local_model(args) -> int:
+    """The lines of `speech-model`, for a model that works the screen.
+    status: "<spec> ready|missing" per model. install: "progress 0.42" lines,
+    then "ready" or "error <why>"."""
+    from . import local_setup
+
+    shown = -1
+
+    def progress(p: float) -> None:
+        nonlocal shown
+        if int(p * 100) > shown:
+            shown = int(p * 100)
+            print(f"progress {p:.2f}", flush=True)
+
+    try:
+        ollama = local_setup.Ollama(_config_from_args(args))
+        if args.action == "status":
+            for spec, ready in local_setup.status(ollama).items():
+                print(spec, "ready" if ready else "missing", flush=True)
+        elif args.action == "remove":
+            local_setup.remove(ollama, args.model)
+            print("missing", flush=True)
+        else:
+            local_setup.install(ollama, args.model, progress)
+            print("ready", flush=True)
+    except local_setup.LocalSetupError as exc:
+        print(f"error {exc}", flush=True)
+        return 1
     return 0
 
 

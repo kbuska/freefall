@@ -11,9 +11,10 @@ const QString installAction = QStringLiteral("install");
 const QString removeAction = QStringLiteral("remove");
 }
 
-SpeechModel::SpeechModel(const QString &program, QObject *parent)
+SpeechModel::SpeechModel(const QString &program, const QString &command, QObject *parent)
     : QObject(parent)
     , m_program(program)
+    , m_command(command)
 {
 }
 
@@ -98,10 +99,14 @@ void SpeechModel::run(const QString &action)
     });
     const auto done = [this](bool ok) {
         if (!ok && m_problem.isEmpty()) {
-            m_problem = i18n("The speech model could not be set up. Run “make kde-install” in the Freefall folder.");
+            m_problem = i18n("The model could not be set up. Run “make kde-install” in the Freefall folder.");
         }
+        const bool installed = ok && m_ready && m_action == installAction;
         end();
         Q_EMIT changed();
+        if (installed) {
+            Q_EMIT this->installed();
+        }
     };
     connect(m_process, &QProcess::finished, this, [done](int code) {
         done(code == 0);
@@ -111,7 +116,7 @@ void SpeechModel::run(const QString &action)
             done(false);
         }
     });
-    QStringList arguments{QStringLiteral("speech-model"), action};
+    QStringList arguments{m_command, action};
     if (action != statusAction) {
         arguments << m_spec;
     }

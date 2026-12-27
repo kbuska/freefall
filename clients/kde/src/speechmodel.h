@@ -3,9 +3,10 @@
 #include <QObject>
 #include <QProcess>
 
-/// A Whisper model on this computer: whether it is there, its download and
-/// its removal, through `freefall speech-model`. The brain checks every file
-/// against its pinned hash.
+/// A model on this computer: whether it is there, its download and its
+/// removal, through `freefall speech-model` (Whisper) or `freefall local-model`
+/// (Holo in Ollama), which speak the same short lines. The brain checks every
+/// file against its pinned hash.
 class SpeechModel : public QObject
 {
     Q_OBJECT
@@ -15,8 +16,9 @@ class SpeechModel : public QObject
     Q_PROPERTY(QString problem READ problem NOTIFY changed)
 
 public:
-    /// `program` is the brain's freefall command.
-    explicit SpeechModel(const QString &program, QObject *parent = nullptr);
+    /// `program` is the brain's freefall command, `command` its part for this
+    /// kind of model.
+    explicit SpeechModel(const QString &program, const QString &command = QStringLiteral("speech-model"), QObject *parent = nullptr);
     ~SpeechModel() override;
 
     QString spec() const;
@@ -35,6 +37,8 @@ public:
 
 Q_SIGNALS:
     void changed();
+    /// download() is done and the model is ready.
+    void installed();
 
 private:
     void run(const QString &action);
@@ -42,6 +46,7 @@ private:
     void end();
 
     QString m_program;
+    QString m_command;
     QString m_spec;
     QString m_action;
     QString m_problem;

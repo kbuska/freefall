@@ -46,6 +46,69 @@ Kirigami.ScrollablePage {
                 Layout.topMargin: Kirigami.Units.largeSpacing
                 spacing: Kirigami.Units.smallSpacing
 
+                visible: page.app.provider === App.Local
+
+                Kirigami.Heading {
+                    level: 4
+                    text: i18n("Holo, a model made for clicking (runs in Ollama)")
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+
+                    Controls.ComboBox {
+                        Layout.fillWidth: true
+                        Accessible.name: i18n("Holo size")
+                        enabled: !page.app.screenModel.downloading
+                        textRole: "text"
+                        valueRole: "value"
+                        model: [
+                            { text: i18n("Holo 3.1 4B, faster (3.4 GB)"), value: "ollama:holo3.1-freefall:4b" },
+                            { text: i18n("Holo 3.1 9B, more accurate (6.3 GB)"), value: "ollama:holo3.1-freefall:9b" }
+                        ]
+                        currentIndex: page.app.screenModelSpec.endsWith(":9b") ? 1 : 0
+                        onActivated: page.app.screenModelSpec = currentValue
+                    }
+                    Controls.Button {
+                        visible: !page.app.screenModel.ready && !page.app.screenModel.downloading
+                        icon.name: "download"
+                        text: i18n("Download")
+                        onClicked: page.app.screenModel.download()
+                    }
+                    Controls.Button {
+                        visible: page.app.screenModel.downloading
+                        text: i18n("Cancel")
+                        onClicked: page.app.screenModel.cancel()
+                    }
+                    Controls.Button {
+                        visible: page.app.screenModel.ready && page.app.model !== page.app.screenModelSpec
+                        text: i18n("Use")
+                        onClicked: page.app.chooseModel(page.app.screenModelSpec)
+                    }
+                    Controls.Button {
+                        visible: page.app.screenModel.ready
+                        text: i18n("Remove")
+                        onClicked: page.app.screenModel.remove()
+                    }
+                }
+                Controls.ProgressBar {
+                    Layout.fillWidth: true
+                    visible: page.app.screenModel.downloading
+                    value: page.app.screenModel.progress
+                }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    wrapMode: Text.Wrap
+                    text: page.app.screenModel.problem
+                    color: Kirigami.Theme.negativeTextColor
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: Kirigami.Units.largeSpacing
+                spacing: Kirigami.Units.smallSpacing
+
                 Kirigami.Heading {
                     level: 4
                     text: i18n("Voice")

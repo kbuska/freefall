@@ -96,11 +96,37 @@ To remove it: `xargs rm < clients/kde/build/install_manifest.txt`.
 1. Open the settings (the model's name at the top right) and pick **Demo**.
    Ask for anything: it plays a fixed script on a simulated screen.
 2. Pick **OpenRouter** and paste your key, or **This computer** and a model.
-   Ollama needs a model that reads images. For a graphics card with 8 GB,
-   `ollama pull qwen3-vl:4b` (3.3 GB) fits.
+   See "A model on this computer" below.
 3. With **Click and type for me** off, ask for something on your screen.
    Accept the card, then pick the screen in Plasma's own dialog. Turn on its
    option to allow this without asking next time.
+
+## A model on this computer
+
+Freefall sets up [Holo 3.1](https://huggingface.co/Hcompany/Holo-3.1-4B) by H
+Company (Apache 2.0), a small model trained to find controls on a screen. It
+runs in Ollama 0.30 or later:
+
+```bash
+curl -fsSL https://ollama.com/install.sh | sh
+```
+
+Then pick **This computer** in the settings and **Download** under Holo. The
+same from a terminal, in this folder:
+
+```bash
+.venv/bin/freefall local-model install                             # 4B, 3.4 GB
+.venv/bin/freefall local-model install ollama:holo3.1-freefall:9b  # 9B, 6.3 GB
+```
+
+- `ollama ps`, right after a request, must say `100% GPU`. If it does not, the
+  model does not fit the graphics card or the NVIDIA driver is missing, and
+  each step takes many times longer.
+- Ollama unloads a model after 5 minutes. The next request waits for it to load.
+- Holo names the control it wants, and Freefall asks it where that is. Other
+  models give the position at once, but the small ones often give a wrong one.
+- Whisper on this computer runs on the processor, so it does not take memory
+  from the model on the graphics card.
 
 ## Known limits
 
@@ -109,7 +135,10 @@ To remove it: `xargs rm < clients/kde/build/install_manifest.txt`.
 - On Wayland, password manager windows are **not** hidden from the picture.
   Close them first.
 - Local models get a smaller screenshot (at most 1280 px wide), because a
-  larger one can take minutes on a small graphics card.
+  larger one can take minutes on a small graphics card. Holo gets the full
+  size (at most 1920 px): with less it misses small controls.
+- Holo is good at one clear step ("choose Dark Style"). It is weak at working
+  out several steps by itself. Pointing and drawing with it are not tested.
 - `OLLAMA_API_KEY` and other keys in your shell are not used: only the key
   saved in the app reaches the brain.
 
