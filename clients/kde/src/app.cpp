@@ -40,7 +40,14 @@ constexpr QLatin1String spokenLanguages[] = {
     QLatin1String("hi"), QLatin1String("it"), QLatin1String("ja"), QLatin1String("ko"), QLatin1String("pl"), QLatin1String("pt"),
     QLatin1String("ru"), QLatin1String("es"), QLatin1String("tr"), QLatin1String("uk"),
 };
+const QString defaultScreenModel = QStringLiteral("ollama:holo3.1-freefall:4b");
 constexpr int localMaxWidth = 1280; // a local model reads a smaller screenshot much sooner
+
+/// Holo misses small controls in a smaller screenshot (README.md, Known limits).
+bool needsFullScreenshot(const QString &spec)
+{
+    return spec.contains(QLatin1String("holo"), Qt::CaseInsensitive);
+}
 
 /// "Stop listening" and nothing else.
 bool endsListening(const QString &text)
@@ -97,6 +104,7 @@ App::App(const QString &brain, const QString &client, KSharedConfig::Ptr config,
     , m_engine(brain)
     , m_models(brain)
     , m_speechModel(brain)
+    , m_screenModel(brain, QStringLiteral("local-model"))
 {
     const QString saved = group(m_config).readEntry("Provider", QString());
     for (const Provider provider : {OpenRouter, Local, Demo}) {
@@ -114,6 +122,12 @@ App::App(const QString &brain, const QString &client, KSharedConfig::Ptr config,
     m_voiceModel = group(m_config).readEntry("SpeechModel", defaultSpeechModel);
     m_speechModel.setSpec(m_voiceModel);
     m_language = group(m_config).readEntry("Language", systemLanguage());
+    connect(&m_screenModel, &SpeechModel::installed, this, [this] {
+        if (m_provider == Local) {
+            chooseModel(m_screenModel.spec());
+            m_models.loadLocal();
+        }
+    });
 
     connect(this, &App::listeningChanged, this, &App::signChanged);
     connect(this, &App::stateChanged, this, &App::signChanged);
@@ -463,6 +477,22 @@ QVariantList App::languages() const
 SpeechModel *App::speechModel()
 {
     return &m_speechModel;
+}
+
+SpeechModel *App::screenModel()
+{
+    return &m_screenModel;
+}
+
+QString App::screenModelSpec() const
+{
+    return m_screenModel.spec();
+}
+
+void App::setScreenModelSpec(const QString &spec)
+{
+    m_screenModel.setSpec(spec);
+    Q_EMIT choiceChanged();
 }
 
 QString App::talkShortcut() const
@@ -846,6 +876,13 @@ void App::loadModels()
         break;
     case Local:
         m_models.loadLocal();
+        if (m_screenModel.spec().isEmpty()) {
+            // The one in use if it is one of these, so the settings show it.
+            m_screenModel.setSpec(model().startsWith(QLatin1String("ollama:holo3.1-freefall:")) ? model() : defaultScreenModel);
+            Q_EMIT choiceChanged();
+        } else {
+            m_screenModel.check();
+        }
         break;
     case Demo:
         m_models.clear();
@@ -1070,7 +1107,7 @@ void App::startRun()
     }
     options.act = m_runActs = acting() || (m_actOnce && canAct());
     m_actOnce = false;
-    options.maxWidth = m_provider == Local ? localMaxWidth : 0;
+    options.maxWidth = m_provider == Local && !needsFullScreenshot(model()) ? localMaxWidth : 0;
     if (talking) {
         m_run.prepare(options);
     } else {

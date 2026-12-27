@@ -144,7 +144,9 @@ def create(model: str, config, vendor: str = "openai-compatible") -> OpenAICompa
     key_vendor = vendor if vendor in config.key_envs else "openai-compatible"
     base_url = config.base_url(vendor)
     think_off = is_ollama(vendor, base_url) and not config.ollama_think(model)
-    return OpenAICompatibleProvider(
+    from .locate import LocatingProvider, finds_by_name
+
+    return (LocatingProvider if finds_by_name(model) else OpenAICompatibleProvider)(
         model,
         config.api_key(key_vendor),
         base_url,

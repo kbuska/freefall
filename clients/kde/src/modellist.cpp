@@ -100,7 +100,7 @@ void ModelList::loadLocal()
 {
     load({QStringLiteral("local-models"), QStringLiteral("--json")},
          &ModelList::localModels,
-         i18n("No local model that can read a screenshot was found. Start Ollama and pull one, for example: ollama pull qwen3-vl:4b"));
+         i18n("No local model that can read a screenshot was found. Choose Download above to set up Holo, or start Ollama, LM Studio or vLLM with a model of your own."));
 }
 
 void ModelList::load(const QStringList &arguments, Parse parse, const QString &empty)
