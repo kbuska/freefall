@@ -62,8 +62,8 @@ use crate::privacy::{CaptureScope, TargetBinding};
 use crate::protocol::{BrainEvent, Mode, SessionCreated};
 use crate::runner::{Args, REFUSED_REQUEST};
 use crate::safety::{ConfirmPolicy, UserEvent, UserEventKind};
-use crate::session::{Client, ClientConfig, Opener, UserMonitor, plain_typing};
-use crate::transport::WsTransport;
+use crate::session::{Client, ClientConfig, Opener, Picture, UserMonitor, plain_typing};
+use crate::transport::{Transport, WsTransport};
 
 /// The version of this line protocol, in `hello`.
 pub const VERSION: u32 = 1;
@@ -553,6 +553,10 @@ fn confirm(
         c.answer_confirm(true)?;
         return Ok(false);
     }
+    if unread && q.id.is_none() && c.focus_is_plain() {
+        c.approve_read()?;
+        return Ok(false);
+    }
     if q.id.as_ref() != Some(&r.confirm_id) {
         q.id = Some(r.confirm_id.clone());
         q.until = Instant::now() + Duration::from_secs_f64(r.countdown_s.clamp(0.0, 600.0));
@@ -598,6 +602,64 @@ impl Question {
     }
 }
 
+/// After an action: the next frame should show what it did, soon, but not the
+/// moment in between (a button still pressed, a menu half open). So the
+/// screen is looked at often, and sent once it changed and came to rest.
+struct Effect {
+    since: Instant,
+    looked: Instant,
+    /// The screen as it was at the last look, and since when it is different.
+    changed: Option<(Picture, Instant)>,
+}
+
+/// How often it looks, and how long a screen that never rests may move.
+const LOOK_EVERY: Duration = Duration::from_millis(50);
+const REST_WITHIN: Duration = Duration::from_millis(400);
+/// A small change can be only the button that was clicked: what it does may
+/// still come, so the first of these is given that long.
+const SMALL_AFTER: Duration = Duration::from_millis(350);
+/// Nothing changed for this long: back to a frame now and then.
+const EFFECT_WITHIN: Duration = Duration::from_millis(1500);
+
+impl Effect {
+    fn new() -> Effect {
+        let now = Instant::now();
+        Effect {
+            since: now,
+            looked: now,
+            changed: None,
+        }
+    }
+
+    /// Look at the screen when it is time. True: a frame was sent.
+    fn look<T: Transport>(&mut self, c: &mut Client<T>) -> Result<bool, String> {
+        if self.looked.elapsed() < LOOK_EVERY {
+            return Ok(false);
+        }
+        self.looked = Instant::now();
+        let Some(now) = c.grab()? else { return Ok(false) };
+        let (before, since) = match self.changed.take() {
+            Some(changed) => changed,
+            None if c.is_new(&now) => {
+                self.changed = Some((now, Instant::now()));
+                return Ok(false);
+            }
+            None => return Ok(false),
+        };
+        let rests = now.same_as(&before) && (c.is_much_new(&now) || self.since.elapsed() >= SMALL_AFTER);
+        if rests || since.elapsed() >= REST_WITHIN {
+            c.send_picture(now)?;
+            return Ok(true);
+        }
+        self.changed = Some((now, since));
+        Ok(false)
+    }
+
+    fn over(&self) -> bool {
+        self.changed.is_none() && self.since.elapsed() >= EFFECT_WITHIN
+    }
+}
+
 fn work(c: &mut Client<WsTransport>, a: &Args, request: &Request, inbox: &Inbox, out: &Out) -> Result<Outcome, String> {
     let mut budget = Duration::from_secs(a.seconds);
     let start = Instant::now();
@@ -623,6 +685,7 @@ fn work(c: &mut Client<WsTransport>, a: &Args, request: &Request, inbox: &Inbox,
         }
     }
     let mut last_frame = Instant::now();
+    let mut effect: Option<Effect> = None;
     let outcome = loop {
         let left = budget.saturating_sub(start.elapsed());
         if left.is_zero() {
@@ -633,7 +696,16 @@ fn work(c: &mut Client<WsTransport>, a: &Args, request: &Request, inbox: &Inbox,
             break Outcome::Stopped;
         }
         let turn = Instant::now();
-        let event = c.pump(left.min(Duration::from_millis(100)))?;
+        let done = c.results.len();
+        let patience = if effect.is_some() {
+            LOOK_EVERY
+        } else {
+            Duration::from_millis(100)
+        };
+        let event = c.pump(left.min(patience))?;
+        if !a.mode.posts_nothing() && c.results[done..].iter().any(|r| r.ok) {
+            effect = Some(Effect::new());
+        }
         if let Some(BrainEvent::Commands(batch)) = &event {
             let new = batch.cmds.iter().map(|w| (w.cmd_id.clone(), w.line.clone()));
             told.lines.extend(new);
@@ -680,6 +752,19 @@ fn work(c: &mut Client<WsTransport>, a: &Args, request: &Request, inbox: &Inbox,
             budget += turn.elapsed();
             continue;
         }
+        if let Some(e) = &mut effect {
+            if e.look(c)? {
+                last_frame = Instant::now();
+                effect = None;
+                continue;
+            }
+            if e.changed.is_some() {
+                continue; // it is sent when it rests
+            }
+            if e.over() {
+                effect = None;
+            }
+        }
         if last_frame.elapsed() >= frame_every {
             c.capture_once()?;
             last_frame = Instant::now();
@@ -700,9 +785,11 @@ fn summary(notes: &Value) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fakes;
     use crate::media::{self, MediaKind};
     use crate::protocol::{encode, ev};
     use crate::runner::{FAKE_TARGET, parse_args};
+    use crate::transport::mem_pair;
     use std::sync::mpsc::channel;
     use std::thread::JoinHandle;
     use tungstenite::Message;
@@ -1084,6 +1171,46 @@ mod tests {
         let late = run(0.2, &[r#"{"type":"confirm","id":"other","approve":true}"#]);
         assert_eq!(late.answers, [false], "an answer to another question is none");
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    /// How long until the effect of an action was sent, when each look at the
+    /// screen sees the next of `screens` (picture, tiles).
+    fn effect_sent_after(screens: &[(u8, [u64; 100])]) -> Option<Duration> {
+        let (client_end, mut brain) = mem_pair();
+        let (backends, h) = fakes::backends(None);
+        brain
+            .send_text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created()))
+            .unwrap();
+        let mut c = Client::new(ClientConfig::new("test"), client_end, backends);
+        c.start(Duration::from_secs(1)).unwrap();
+        *h.screens.borrow_mut() = screens.iter().map(|(p, t)| (vec![*p], t.to_vec())).collect();
+        assert!(c.capture_once().unwrap());
+        let mut effect = Effect::new();
+        while !effect.over() {
+            if effect.look(&mut c).unwrap() {
+                return Some(effect.since.elapsed());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        None
+    }
+
+    #[test]
+    fn what_an_action_did_is_sent_once_the_screen_rests() {
+        let (old, new) = ([0; 100], [1; 100]);
+        let mut button = old;
+        button[0] = 1;
+        assert_eq!(effect_sent_after(&[(0, old)]), None, "nothing changed");
+
+        let window = effect_sent_after(&[(0, old), (0, old), (1, new), (2, new), (2, new)]).unwrap();
+        assert!(window < SMALL_AFTER, "a new window is sent when it rests: {window:?}");
+
+        let click = effect_sent_after(&[(0, old), (1, button)]).unwrap();
+        assert!(click >= SMALL_AFTER, "a pressed button may not be all: {click:?}");
+
+        let moving: Vec<_> = (0..60).map(|i| (i, [u64::from(i); 100])).collect();
+        let moving = effect_sent_after(&moving).unwrap();
+        assert!(moving >= REST_WITHIN && moving < EFFECT_WITHIN, "a video: {moving:?}");
     }
 
     #[test]

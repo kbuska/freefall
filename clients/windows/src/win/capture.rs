@@ -338,6 +338,7 @@ impl WinCapture {
             width: img.width,
             height: img.height,
             owner,
+            tiles: Vec::new(),
         })
     }
 }
